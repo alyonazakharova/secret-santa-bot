@@ -1,5 +1,5 @@
 import { randomId } from "./crypto.js";
-import { commitmentOf, DRAND_CHAIN, fairAssignments, newSalt, PROTOCOL, sortedIds, type Beacon, type Proof } from "./fairdraw.js";
+import { commitmentOf, fairAssignments, newSalt, sortedIds, type Beacon } from "./fairdraw.js";
 import type { EncryptedStore } from "./store.js";
 
 export interface Member {
@@ -50,7 +50,6 @@ export interface Game {
   fair?: FairDraw;
   /** How many lock-ins were posted (a voided attempt is visible in the group). */
   drawAttempts?: number;
-  revealed?: boolean;
 }
 
 export interface UserRecord {
@@ -226,31 +225,6 @@ export class Repo {
     this.s.update<string[]>("pendingDraws", [], (cur) => {
       const next = (cur ?? []).filter((id) => id !== gameId);
       return next.length ? next : undefined;
-    });
-  }
-
-  /** Everything needed to verify a finished draw. */
-  proofOf(g: Game): Proof | undefined {
-    const f = g.fair;
-    if (g.status !== "drawn" || !f?.randomness || !f.signature || !g.assignments) return undefined;
-    return {
-      protocol: PROTOCOL,
-      chain: DRAND_CHAIN,
-      round: f.round,
-      participants: f.participants,
-      names: Object.fromEntries(g.participants.map((p) => [String(p.id), p.name])),
-      commitment: f.commitment,
-      salt: f.salt,
-      randomness: f.randomness,
-      signature: f.signature,
-      assignments: g.assignments,
-    };
-  }
-
-  markRevealed(gameId: string): void {
-    this.s.update<Game>("game", [gameId], (g) => {
-      if (g) g.revealed = true;
-      return g;
     });
   }
 

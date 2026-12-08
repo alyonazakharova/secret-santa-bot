@@ -31,8 +31,6 @@ export function panelText(game: Game): string {
       "Open a private chat with me to see who you are Secret Santa for and to fill in your wishlist. " +
         "Nobody else can see it. 🤫",
     );
-    if (game.fair && game.revealed) lines.push("", "🔓 The result has been revealed and can be verified.");
-    else if (game.fair) lines.push("", "<i>After the gift exchange, the organizer can reveal and prove the result.</i>");
   }
   return lines.join("\n");
 }
@@ -47,7 +45,6 @@ export function panelKeyboard(game: Game, botUsername: string): InlineKeyboard {
     kb.text("✖ Cancel", `cx:${game.id}`);
   } else {
     kb.url("🎁 Open my Secret Santa", `https://t.me/${botUsername}?start=${game.id}`);
-    if (game.fair && !game.revealed) kb.row().text("🔓 Reveal & prove the draw", `rv:${game.id}`);
   }
   return kb;
 }

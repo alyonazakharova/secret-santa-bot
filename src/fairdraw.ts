@@ -9,19 +9,16 @@
  *   3. seed = SHA-256("secret-santa/seed/v1" \n salt \n randomness \n sorted ids)
  *      The participants are shuffled with a deterministic generator from the
  *      seed, and each person gifts the next one in the shuffled circle.
- *   4. After the party the salt is revealed. Anyone can recompute everything
- *      and check it against the commitment posted before the draw.
  *
  * The salt was fixed before the randomness existed, and the randomness can't
  * be chosen, so the operator can't steer the result. Every lock-in is posted
- * in the group, so silently retrying until a result is "liked" is visible too.
+ * in the group, so retrying until a result is "liked" is visible too.
  *
- * This file has no bot or storage dependencies, so the verify script uses
- * exactly the same code as the bot.
+ * The result itself is never published: each person only learns their own
+ * giftee. The salt stays in the (encrypted) database until the game is
+ * cancelled.
  */
 import { createHash, createHmac, randomBytes } from "node:crypto";
-
-export const PROTOCOL = "secret-santa/v1";
 
 /** drand "quicknet": a new public random value every 3 seconds. */
 export const DRAND_CHAIN = "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971";
@@ -37,23 +34,6 @@ export interface Beacon {
   round: number;
   randomness: string;
   signature: string;
-}
-
-/** Everything needed to check a draw. Published by /reveal as proof.json. */
-export interface Proof {
-  protocol: typeof PROTOCOL;
-  chain: string;
-  round: number;
-  /** Participant Telegram user ids, sorted ascending. */
-  participants: number[];
-  /** Display names, for humans reading the proof. Not used in any hash. */
-  names?: Record<string, string>;
-  commitment: string;
-  salt: string;
-  randomness: string;
-  signature: string;
-  /** giverId -> receiverId */
-  assignments: Record<string, number>;
 }
 
 const sha256 = (s: string | Buffer) => createHash("sha256").update(s).digest();
@@ -169,43 +149,4 @@ export async function fetchBeacon(round: number): Promise<Beacon> {
   const b = await getJson<Beacon>(`/public/${round}`);
   if (b.round !== round || !beaconConsistent(b)) throw new Error("drand returned an invalid beacon");
   return b;
-}
-
-// ---------------------------------------------------------------------------
-// verification
-
-/**
- * Checks a proof. If `beacon` is given (fetched independently from drand),
- * also checks the proof uses the real public randomness for that round.
- */
-export function verifyProof(p: Proof, beacon?: Beacon): string[] {
-  const errors: string[] = [];
-  if (p.protocol !== PROTOCOL) errors.push(`unknown protocol ${p.protocol}`);
-  if (p.chain !== DRAND_CHAIN) errors.push("proof uses a different drand chain");
-  let ids: number[] = [];
-  try {
-    ids = sortedIds(p.participants);
-  } catch (e) {
-    errors.push((e as Error).message);
-  }
-  if (commitmentOf(p.salt, ids) !== p.commitment) {
-    errors.push("salt + participants don't match the commitment posted before the draw");
-  }
-  if (!beaconConsistent(p)) errors.push("randomness doesn't match the drand signature");
-  if (beacon) {
-    if (beacon.round !== p.round || beacon.randomness !== p.randomness) {
-      errors.push(`randomness differs from what drand published for round ${p.round}`);
-    }
-  }
-  try {
-    const expected = fairAssignments(p.salt, p.randomness, ids);
-    const got = p.assignments ?? {};
-    const same =
-      Object.keys(expected).length === Object.keys(got).length &&
-      Object.entries(expected).every(([g, r]) => got[g] === r);
-    if (!same) errors.push("assignments are not what the inputs produce");
-  } catch (e) {
-    errors.push((e as Error).message);
-  }
-  return errors;
 }

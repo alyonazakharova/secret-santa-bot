@@ -20,14 +20,12 @@ framework built around modules and DI would only add boilerplate.
 
 3. The organizer taps **🎲 Draw** (3 people minimum). The bot locks the participant list and
    posts a lock-in message; about 20 seconds later the draw is done (see
-   [Verifiable draw](#verifiable-draw)). The group only sees “draw done” and a button that
+   [How the draw works](#how-the-draw-works)). The group only sees “draw done” and a button that
    opens the bot's private chat. After that the participant list can't change.
-4. After the gift exchange, the organizer can tap **🔓 Reveal & prove the draw** (or send
-   `/reveal`). The bot posts who gifted whom and a `proof.json` anyone can check.
 
 **Who can manage a game:** the organizer (whoever sent `/santa` first, admin or not) and
 any group admin or owner. That covers Pick members, `/addsanta`, `/removesanta`, Draw and
-Cancel and Reveal. Anyone can tap **I'm in** to join or leave. Admins posting anonymously are asked to
+Cancel. Anyone can tap **I'm in** to join or leave. Admins posting anonymously are asked to
 post as themselves, because the bot can't tell who they are.
 
 **The draw** puts participants in one random circle, where each person gifts the next.
@@ -54,7 +52,6 @@ Nobody can draw themselves, and nobody ends up paired back with their own Santa 
 | ------- | --------------------------- | ------------------------------------------------- |
 | group   | `/santa`                    | start a game, or show the current one again       |
 | group   | `/addsanta`, `/removesanta` | add or remove people (reply to them, or tag them) |
-| group   | `/reveal`                   | after the exchange: who gifted whom, plus proof   |
 | group   | `/cancelsanta`              | cancel the game and delete all its data           |
 | private | `/menu`                     | your games and the menu for each                  |
 | private | `/add [item]`               | add an item, or turn on adding mode               |
@@ -67,44 +64,34 @@ Nobody can draw themselves, and nobody ends up paired back with their own Santa 
 - Your wishlist is visible to you and your Secret Santa, and nobody else. You never learn who your Santa is.
 - `/cancelsanta` deletes the game, its assignments and all its wishlists.
 
-## Verifiable draw
+## How the draw works
 
-Nobody can steer the draw, including whoever runs the bot, and after the party anyone can
-prove that. It works like this:
+The draw uses public randomness, so whoever runs the bot can't choose the result:
 
 1. **Lock-in.** When the organizer taps Draw, the bot picks a secret random value (the
    *salt*) and posts a **commitment** in the group: the SHA-256 hash of the salt and the
-   sorted participant list. The commitment locks both without revealing anything. The same
-   message names a **future round of [drand](https://drand.love)**, a public randomness
-   service run by a group of independent organisations that publishes an unpredictable
-   number every 3 seconds.
+   sorted participant list. It locks both without revealing anything. The same message
+   names a **future round of [drand](https://drand.love)**, a public randomness service run
+   by independent organisations that publishes an unpredictable number every 3 seconds.
 2. **Public randomness.** The bot checks that Telegram dated the lock-in message at least
    3 seconds before that round is published; otherwise it voids the attempt publicly. When
    the round comes out, the draw seed is the SHA-256 of salt + drand's number + participant
    list. A deterministic generator shuffles the participants from that seed into one circle.
-3. **Reveal.** `/reveal` posts the salt, who gifted whom, and `proof.json`.
-4. **Check.** Anyone can run the verifier:
 
-   ```bash
-   npm install
-   npm run verify -- proof.json
-   ```
+The salt was fixed before drand's number existed, and nobody can choose drand's number, so
+the result couldn't be planned. Every lock-in is posted in the group with a number, so
+redrawing until someone likes the result would be visible.
 
-   It fetches the drand round itself, checks the salt and participants against the
-   commitment, recomputes the draw, and compares it with the published pairs. Then compare
-   the commitment it prints with the 🔒 lock-in message in the group.
+**The result stays secret.** Each person only ever learns their own giftee, and the full
+list of who gifts whom is never posted. The downside is that the draw can't be proven
+afterwards: that would require publishing the salt, which reveals every pair. The salt is
+kept in the encrypted database until `/cancelsanta`.
 
-Why this is fair: the salt was fixed and published (as a hash) before drand's number
-existed, and nobody can choose drand's number, so nobody could know or influence the
-result. Every lock-in is posted in the group, so redrawing until someone likes the result
-would be visible to everyone (attempts are numbered).
+This also doesn't stop whoever runs the bot from **peeking**: the bot knows the assignments,
+so its operator can too. For that, have someone who isn't playing run the bot.
 
-What it doesn't do: stop whoever runs the bot from **peeking**. The bot knows the
-assignments, so its operator can too. For that, have someone who isn't playing run the bot.
-
-The whole algorithm is in [`src/fairdraw.ts`](src/fairdraw.ts) (about 150 lines, no other
-dependencies), and the verifier uses that exact file. If the bot restarts between lock-in
-and the drand round, it finishes the draw on startup.
+The algorithm is in [`src/fairdraw.ts`](src/fairdraw.ts). If the bot restarts between
+lock-in and the drand round, it finishes the draw on startup.
 
 ## Encryption
 
@@ -187,15 +174,13 @@ src/
   crypto.ts   AES-GCM + HMAC keys (HKDF from SECRET_KEY), secure shuffle
   store.ts    encrypted KV store on node:sqlite
   repo.ts     domain model: chats, games, users, wishlists, draw state
-  fairdraw.ts verifiable draw: commitment, drand, seeded shuffle, proof checking
-  drawflow.ts lock-in → wait for drand → finish → announce; reveal
+  fairdraw.ts the draw: commitment, drand, seeded shuffle
+  drawflow.ts lock-in → wait for drand → finish → announce
   panel.ts    the game panel message in the group
   group.ts    group handlers: /santa, join, member picker, /addsanta, draw, cancel
   targets.ts  works out who /addsanta and /removesanta refer to
   private.ts  private-chat handlers: giftee, wishlist
   util.ts     HTML escaping, display names, wishlist line parsing
   index.ts    wiring and startup
-scripts/
-  verify.ts   checks a proof.json (npm run verify -- proof.json)
 test/         node:test unit tests (crypto, draw, storage, targets, wishlist)
 ```

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Cipher } from "../src/crypto.ts";
 import {
-  commitmentOf, fairAssignments, newSalt, roundAt, roundTime, SeededRandom, verifyProof, type Proof,
+  commitmentOf, fairAssignments, newSalt, roundAt, roundTime, SeededRandom,
 } from "../src/fairdraw.ts";
 import { Repo } from "../src/repo.ts";
 import { EncryptedStore } from "../src/store.ts";
@@ -36,7 +36,7 @@ test("fair draw is deterministic and doesn't depend on input order", () => {
 
 test("fair draw is a fixed, known output for fixed inputs (protocol stability)", () => {
   const a = fairAssignments("00".repeat(32), "11".repeat(32), [1, 2, 3, 4, 5]);
-  // If this changes, old proofs stop verifying: bump PROTOCOL instead.
+  // Guards against accidental changes to how the draw is computed.
   assert.deepEqual(a, FIXED);
 });
 const FIXED = { "1": 2, "2": 5, "3": 4, "4": 1, "5": 3 };
@@ -57,34 +57,18 @@ test("drand round timing", () => {
   assert.equal(roundAt(info, roundTime(info, 1234)), 1234);
 });
 
-test("proof from a real repo flow verifies, and any tampering is caught", () => {
+test("repo draw uses the committed salt, the list and the beacon", () => {
   const dir = mkdtempSync(join(tmpdir(), "santa-"));
   const repo = new Repo(new EncryptedStore(join(dir, "t.db"), new Cipher(randomBytes(32).toString("base64"))));
   const g = repo.createGame(-1, "G", { id: 30, name: "C" });
   repo.toggleParticipant(g.id, { id: 10, name: "A" });
   repo.toggleParticipant(g.id, { id: 20, name: "B" });
   repo.toggleParticipant(g.id, { id: 40, name: "D" });
-  const locked = repo.lockForDraw(g.id, 77, 0);
-  assert.equal(locked.fair!.commitment, commitmentOf(locked.fair!.salt, [10, 20, 30, 40]));
+  const f = repo.lockForDraw(g.id, 77, 0).fair!;
+  assert.deepEqual(f.participants, [10, 20, 30, 40]);
+  assert.equal(f.commitment, commitmentOf(f.salt, [40, 30, 20, 10]));
   const beacon = fakeBeacon(77);
   const drawn = repo.completeDraw(g.id, beacon)!;
-  const proof = repo.proofOf(drawn)!;
-
-  assert.deepEqual(verifyProof(proof, beacon), []);
-  // Round-trips through JSON like the real proof.json.
-  assert.deepEqual(verifyProof(JSON.parse(JSON.stringify(proof)) as Proof, beacon), []);
-
-  const bad = (mut: (p: Proof) => void) => {
-    const p = structuredClone(proof);
-    mut(p);
-    return verifyProof(p, beacon).length > 0;
-  };
-  assert.ok(bad((p) => (p.salt = newSalt())), "other salt");
-  assert.ok(bad((p) => p.participants.push(50)), "extra participant");
-  assert.ok(bad((p) => (p.randomness = hex())), "other randomness");
-  assert.ok(bad((p) => {
-    const [a, b] = Object.keys(p.assignments);
-    [p.assignments[a!], p.assignments[b!]] = [p.assignments[b!]!, p.assignments[a!]!];
-  }), "swapped pairs");
-  assert.ok(verifyProof(proof, fakeBeacon(77)).length > 0, "randomness differs from drand's");
+  assert.deepEqual(drawn.assignments, fairAssignments(f.salt, beacon.randomness, f.participants));
+  assert.equal(drawn.fair!.randomness, beacon.randomness);
 });

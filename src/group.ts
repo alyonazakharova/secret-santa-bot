@@ -3,7 +3,7 @@ import { MIN_PARTICIPANTS, type Game, type Member, type Repo } from "./repo.js";
 import { esc, label, short, toMember } from "./util.js";
 import { resolveTargets, type Targets } from "./targets.js";
 import { panelKeyboard, panelText } from "./panel.js";
-import { startDraw, revealDraw } from "./drawflow.js";
+import { startDraw } from "./drawflow.js";
 
 const PAGE_SIZE = 12;
 
@@ -211,60 +211,6 @@ export function groupHandlers(repo: Repo): Composer<Context> {
     }
   });
 
-  // rv:<gid> / /reveal  ask before revealing everything
-  const askReveal = async (ctx: Context, game: Game) => {
-    await ctx.reply(
-      "🔓 <b>Reveal the draw?</b>\n\nThis posts here <b>who gifted whom</b> and the proof file. " +
-        "Do it only after the gift exchange.",
-      {
-        parse_mode: "HTML",
-        reply_markup: new InlineKeyboard().text("Yes, reveal", `rvy:${game.id}`).text("Not yet", "rvn"),
-      },
-    );
-  };
-  g.callbackQuery(/^rv:(.+)$/, async (ctx) => {
-    const game = activeFromCb(repo, ctx, ctx.match[1]!);
-    if (!game || game.status !== "drawn") return ctx.answerCallbackQuery({ text: "Not available." });
-    if (!(await isManager(ctx, game))) {
-      return ctx.answerCallbackQuery({ text: "Only the organizer or an admin can reveal.", show_alert: true });
-    }
-    await ctx.answerCallbackQuery();
-    await askReveal(ctx, game);
-  });
-  g.command("reveal", async (ctx) => {
-    const game = repo.getActiveGame(ctx.chat.id);
-    if (!game || game.status !== "drawn") return void (await ctx.reply("There's no finished draw to reveal here."));
-    if (!(await isManager(ctx, game))) return void (await ctx.reply("Only the organizer or a group admin can reveal."));
-    if (!game.fair) return void (await ctx.reply("This draw was made before verifiable draws existed, so it can't be proven."));
-    await askReveal(ctx, game);
-  });
-  g.callbackQuery(/^rvy:(.+)$/, async (ctx) => {
-    const game = activeFromCb(repo, ctx, ctx.match[1]!);
-    if (!game || game.status !== "drawn") return ctx.answerCallbackQuery({ text: "Not available." });
-    if (!(await isManager(ctx, game))) {
-      return ctx.answerCallbackQuery({ text: "Only the organizer or an admin can reveal.", show_alert: true });
-    }
-    await ctx.answerCallbackQuery();
-    try {
-      await ctx.deleteMessage();
-    } catch {
-      /* ignore */
-    }
-    try {
-      await revealDraw(ctx.api, repo, game, ctx.me.username ?? "");
-    } catch (e) {
-      await ctx.reply(`⚠️ ${(e as Error).message}`);
-    }
-  });
-  g.callbackQuery("rvn", async (ctx) => {
-    await ctx.answerCallbackQuery({ text: "OK, not yet." });
-    try {
-      await ctx.deleteMessage();
-    } catch {
-      /* ignore */
-    }
-  });
-
   // cx:<gid>  cancel from the panel
   g.callbackQuery(/^cx:(.+)$/, async (ctx) => {
     const game = activeFromCb(repo, ctx, ctx.match[1]!);
@@ -356,7 +302,6 @@ const GROUP_HELP = [
   "/cancelsanta — cancel it and delete all its data",
   "/addsanta — add people: reply to their message, or /addsanta @user1 @user2",
   "/removesanta — remove people (same way)",
-  "/reveal — after the gift exchange: show who gifted whom and prove the draw was fair",
   "",
   "Members join with <b>I'm in</b>, or the organizer picks them with <b>Pick members</b> or /addsanta.",
   "The organizer is whoever started the game; group admins can manage it too.",
