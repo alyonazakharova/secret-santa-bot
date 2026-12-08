@@ -1,4 +1,5 @@
-import { randomId, secureShuffle } from "./crypto.js";
+import { randomId } from "./crypto.js";
+import { commitmentOf, DRAND_CHAIN, fairAssignments, newSalt, PROTOCOL, sortedIds, type Beacon, type Proof } from "./fairdraw.js";
 import type { EncryptedStore } from "./store.js";
 
 export interface Member {
@@ -15,7 +16,25 @@ export interface ChatRecord {
   activeGameId?: string;
 }
 
-export type GameStatus = "open" | "drawn";
+/**
+ * open    — collecting participants
+ * locked  — commitment posted, waiting for the drand round (participants frozen)
+ * drawn   — assignments made
+ */
+export type GameStatus = "open" | "locked" | "drawn";
+
+/** Verifiable-draw data (see fairdraw.ts). */
+export interface FairDraw {
+  salt: string;
+  commitment: string;
+  round: number;
+  /** Unix time (s) when the drand round is published. */
+  publishAt: number;
+  participants: number[];
+  attempt: number;
+  randomness?: string;
+  signature?: string;
+}
 
 export interface Game {
   id: string;
@@ -28,6 +47,10 @@ export interface Game {
   assignments?: Record<string, number>;
   panelMessageId?: number;
   createdAt: number;
+  fair?: FairDraw;
+  /** How many lock-ins were posted (a voided attempt is visible in the group). */
+  drawAttempts?: number;
+  revealed?: boolean;
 }
 
 export interface UserRecord {
@@ -50,21 +73,6 @@ export interface WishItem {
 export const MIN_PARTICIPANTS = 3;
 export const MAX_ITEMS = 30;
 export const MAX_ITEM_LEN = 300;
-
-/**
- * Builds a random derangement as a single cycle: shuffle, then each person
- * gives to the next one. Nobody draws themselves, and there are no closed
- * pairs (A->B, B->A) unless there are only 2 people.
- */
-export function drawAssignments(ids: readonly number[]): Record<string, number> {
-  if (ids.length < 2) throw new Error("Need at least 2 participants");
-  const order = secureShuffle(ids);
-  const result: Record<string, number> = {};
-  order.forEach((giver, i) => {
-    result[String(giver)] = order[(i + 1) % order.length]!;
-  });
-  return result;
-}
 
 export class Repo {
   constructor(private readonly s: EncryptedStore) {}
@@ -160,17 +168,90 @@ export class Repo {
     return joined;
   }
 
-  draw(gameId: string): Game {
+  /**
+   * Step 1 of the verifiable draw: freeze participants, pick the secret salt
+   * and the future drand round. The caller posts the commitment publicly.
+   */
+  lockForDraw(gameId: string, round: number, publishAt: number): Game {
     const g = this.getGame(gameId);
     if (!g) throw new Error("Game not found");
     if (g.status !== "open") throw new Error("Already drawn");
     if (g.participants.length < MIN_PARTICIPANTS) {
       throw new Error(`Need at least ${MIN_PARTICIPANTS} participants`);
     }
-    g.assignments = drawAssignments(g.participants.map((p) => p.id));
+    const ids = sortedIds(g.participants.map((p) => p.id));
+    const salt = newSalt();
+    g.drawAttempts = (g.drawAttempts ?? 0) + 1;
+    g.fair = { salt, commitment: commitmentOf(salt, ids), round, publishAt, participants: ids, attempt: g.drawAttempts };
+    g.status = "locked";
+    this.saveGame(g);
+    this.s.update<string[]>("pendingDraws", [], (cur) => [...new Set([...(cur ?? []), gameId])]);
+    return g;
+  }
+
+  /** Voids a lock-in (e.g. the commitment couldn't be posted in time). */
+  unlock(gameId: string): void {
+    this.s.update<Game>("game", [gameId], (g) => {
+      if (!g || g.status !== "locked") return g;
+      g.status = "open";
+      delete g.fair;
+      return g;
+    });
+    this.removePending(gameId);
+  }
+
+  /** Step 2: the drand round is out; compute the assignments from it. */
+  completeDraw(gameId: string, beacon: Beacon): Game | undefined {
+    const g = this.getGame(gameId);
+    if (!g || g.status !== "locked" || !g.fair) {
+      this.removePending(gameId);
+      return undefined;
+    }
+    if (beacon.round !== g.fair.round) throw new Error("Wrong drand round");
+    g.fair.randomness = beacon.randomness;
+    g.fair.signature = beacon.signature;
+    g.assignments = fairAssignments(g.fair.salt, beacon.randomness, g.fair.participants);
     g.status = "drawn";
     this.saveGame(g);
+    this.removePending(gameId);
     return g;
+  }
+
+  /** Games locked but not yet drawn (to resume after a restart). */
+  pendingDraws(): string[] {
+    return this.s.get<string[]>("pendingDraws") ?? [];
+  }
+
+  private removePending(gameId: string): void {
+    this.s.update<string[]>("pendingDraws", [], (cur) => {
+      const next = (cur ?? []).filter((id) => id !== gameId);
+      return next.length ? next : undefined;
+    });
+  }
+
+  /** Everything needed to verify a finished draw. */
+  proofOf(g: Game): Proof | undefined {
+    const f = g.fair;
+    if (g.status !== "drawn" || !f?.randomness || !f.signature || !g.assignments) return undefined;
+    return {
+      protocol: PROTOCOL,
+      chain: DRAND_CHAIN,
+      round: f.round,
+      participants: f.participants,
+      names: Object.fromEntries(g.participants.map((p) => [String(p.id), p.name])),
+      commitment: f.commitment,
+      salt: f.salt,
+      randomness: f.randomness,
+      signature: f.signature,
+      assignments: g.assignments,
+    };
+  }
+
+  markRevealed(gameId: string): void {
+    this.s.update<Game>("game", [gameId], (g) => {
+      if (g) g.revealed = true;
+      return g;
+    });
   }
 
   deleteGame(gameId: string): void {
@@ -181,6 +262,7 @@ export class Repo {
       this.s.delete("wish", gameId, p.id);
     }
     this.s.delete("game", gameId);
+    this.removePending(gameId);
     this.s.update<ChatRecord>("chat", [g.chatId], (cur) => {
       if (cur?.activeGameId === gameId) delete cur.activeGameId;
       return cur;

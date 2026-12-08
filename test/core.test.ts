@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Cipher } from "../src/crypto.ts";
-import { drawAssignments, Repo } from "../src/repo.ts";
+import { Repo } from "../src/repo.ts";
+import { fakeBeacon } from "./helpers.ts";
 import { EncryptedStore } from "../src/store.ts";
 
 const key = () => randomBytes(32).toString("base64");
@@ -21,17 +22,6 @@ test("cipher round-trips and rejects tampering / wrong key / wrong row", () => {
   assert.throws(() => new Cipher(key()).decrypt(blob, "row1"));
 });
 
-test("draw is a derangement covering everyone exactly once", () => {
-  for (let n = 3; n < 40; n++) {
-    const ids = Array.from({ length: n }, (_, i) => 1000 + i);
-    const a = drawAssignments(ids);
-    const receivers = Object.values(a);
-    assert.equal(Object.keys(a).length, n);
-    assert.equal(new Set(receivers).size, n);
-    for (const [g, r] of Object.entries(a)) assert.notEqual(Number(g), r);
-  }
-});
-
 test("database file contains no plaintext", () => {
   const dir = mkdtempSync(join(tmpdir(), "santa-"));
   const store = new EncryptedStore(join(dir, "t.db"), new Cipher(key()));
@@ -41,7 +31,8 @@ test("database file contains no plaintext", () => {
   repo.toggleParticipant(g.id, { id: 222222222, name: "BobUniqueName" });
   repo.toggleParticipant(g.id, { id: 333333333, name: "CarolUniqueName" });
   repo.addWishes(g.id, alice.id, ["PinkUnicornSlippers"]);
-  repo.draw(g.id);
+  repo.lockForDraw(g.id, 100, 0);
+  repo.completeDraw(g.id, fakeBeacon(100));
   store.close();
 
   const raw = readdirSync(dir)
@@ -61,11 +52,16 @@ test("repo flow: join, draw, wishlist, privacy helpers", () => {
   const m = (id: number) => ({ id, name: `U${id}` });
   const g = repo.createGame(-1, "G", m(1));
   repo.toggleParticipant(g.id, m(2));
-  assert.throws(() => repo.draw(g.id), /at least 3/);
+  assert.throws(() => repo.lockForDraw(g.id, 100, 0), /at least 3/);
   repo.toggleParticipant(g.id, m(3));
   repo.addWishes(g.id, 2, ["socks"]);
-  const drawn = repo.draw(g.id);
-  assert.equal(repo.toggleParticipant(g.id, m(4)), undefined, "locked after draw");
+  repo.lockForDraw(g.id, 100, 0);
+  assert.equal(repo.toggleParticipant(g.id, m(4)), undefined, "frozen once locked in");
+  assert.deepEqual(repo.pendingDraws(), [g.id]);
+  assert.throws(() => repo.completeDraw(g.id, fakeBeacon(101)), /Wrong drand round/);
+  const drawn = repo.completeDraw(g.id, fakeBeacon(100))!;
+  assert.equal(drawn.status, "drawn");
+  assert.deepEqual(repo.pendingDraws(), []);
 
   for (const p of drawn.participants) {
     const r = repo.receiverOf(drawn, p.id)!;

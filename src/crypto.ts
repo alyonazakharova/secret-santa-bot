@@ -4,7 +4,6 @@ import {
   createHmac,
   hkdfSync,
   randomBytes,
-  randomInt,
 } from "node:crypto";
 
 const IV_LEN = 12;
@@ -65,14 +64,4 @@ export class Cipher {
 /** Short random URL-safe id (used for game ids and wishlist item ids). */
 export function randomId(bytes = 6): string {
   return randomBytes(bytes).toString("base64url");
-}
-
-/** Cryptographically secure Fisher–Yates shuffle (returns a new array). */
-export function secureShuffle<T>(items: readonly T[]): T[] {
-  const a = [...items];
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = randomInt(i + 1);
-    [a[i], a[j]] = [a[j]!, a[i]!];
-  }
-  return a;
 }

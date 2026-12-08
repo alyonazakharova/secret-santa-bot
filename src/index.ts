@@ -2,6 +2,7 @@ import { Bot, GrammyError, HttpError } from "grammy";
 import { Cipher } from "./crypto.js";
 import { groupHandlers } from "./group.js";
 import { privateHandlers } from "./private.js";
+import { resumePendingDraws } from "./drawflow.js";
 import { Repo } from "./repo.js";
 import { EncryptedStore } from "./store.js";
 
@@ -54,6 +55,7 @@ await bot.api.setMyCommands(
     { command: "cancelsanta", description: "Cancel it and delete its data" },
     { command: "addsanta", description: "Add people (reply to them or @mention)" },
     { command: "removesanta", description: "Remove people (reply to them or @mention)" },
+    { command: "reveal", description: "After the exchange: reveal and prove the draw" },
     { command: "help", description: "How it works" },
   ],
   { scope: { type: "all_group_chats" } },
@@ -66,6 +68,9 @@ await bot.api.setMyCommands(
   ],
   { scope: { type: "all_private_chats" } },
 );
+
+// Draws that were locked in before a restart get finished now.
+resumePendingDraws(bot.api, repo, bot.botInfo.username ?? "");
 
 const stop = async () => {
   await bot.stop();

@@ -12,7 +12,8 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsx --test test/*.test.ts",
-    "gen-key": "node -e \"console.log(require('crypto').randomBytes(32).toString('base64'))\""
+    "gen-key": "node -e \"console.log(require('crypto').randomBytes(32).toString('base64'))\"",
+    "verify": "tsx scripts/verify.ts"
   },
   "dependencies": {
     "grammy": "^1.48.0"
