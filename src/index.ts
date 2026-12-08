@@ -14,9 +14,28 @@ function env(name: string): string {
   return v;
 }
 
+const token = env("BOT_TOKEN").trim();
+// Telegram tokens look like "123456789:AA...". Anything else gets a bare
+// "404: Not Found" from the API, which is confusing, so fail early instead.
+if (!/^\d+:[A-Za-z0-9_-]{30,}$/.test(token)) {
+  console.error(
+    "BOT_TOKEN doesn't look like a Telegram bot token (expected 123456789:AA...).\n" +
+      "Copy it from @BotFather. Note: `npm run gen-key` output belongs in SECRET_KEY, not BOT_TOKEN.",
+  );
+  process.exit(1);
+}
+
 const store = new EncryptedStore(process.env.DB_PATH ?? "./data/santa.db", new Cipher(env("SECRET_KEY")));
 const repo = new Repo(store);
-const bot = new Bot(env("BOT_TOKEN"));
+const bot = new Bot(token);
+
+try {
+  await bot.init(); // calls getMe: verifies the token before anything else
+} catch (e) {
+  const why = e instanceof GrammyError ? e.description : (e as Error).message;
+  console.error(`Telegram rejected BOT_TOKEN (${why}). Check it with @BotFather (/mybots → API Token).`);
+  process.exit(1);
+}
 
 bot.use(groupHandlers(repo));
 bot.use(privateHandlers(repo));
@@ -33,6 +52,8 @@ await bot.api.setMyCommands(
   [
     { command: "santa", description: "Start / show the Secret Santa in this group" },
     { command: "cancelsanta", description: "Cancel it and delete its data" },
+    { command: "addsanta", description: "Add people (reply to them or @mention)" },
+    { command: "removesanta", description: "Remove people (reply to them or @mention)" },
     { command: "help", description: "How it works" },
   ],
   { scope: { type: "all_group_chats" } },

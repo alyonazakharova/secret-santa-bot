@@ -2,6 +2,7 @@ import { Composer, InlineKeyboard, type Context } from "grammy";
 import { MIN_PARTICIPANTS, type Game, type Member, type Repo } from "./repo.js";
 import { esc, label, short, toMember } from "./util.js";
 import { sendMenu } from "./private.js";
+import { resolveTargets } from "./targets.js";
 
 const PAGE_SIZE = 12;
 
@@ -47,6 +48,7 @@ export function groupHandlers(repo: Repo): Composer<Context> {
   // ---- Commands --------------------------------------------------------
   g.command(["santa", "newsanta", "start"], async (ctx) => {
     if (!ctx.from) return;
+    if (isAnonymous(ctx)) return void (await ctx.reply(ANON_MSG));
     let game = repo.getActiveGame(ctx.chat.id);
     if (!game) {
       game = repo.createGame(ctx.chat.id, ctx.chat.title, toMember(ctx.from));
@@ -69,6 +71,55 @@ export function groupHandlers(repo: Repo): Composer<Context> {
     repo.deleteGame(game.id);
     await ctx.reply("🗑 Secret Santa cancelled. All its data (including wishlists) was deleted.");
   });
+
+  // /addsanta, /removesanta — reply to someone's message, and/or mention people.
+  for (const [cmd, add] of [["addsanta", true], ["removesanta", false]] as const) {
+    g.command(cmd, async (ctx) => {
+      if (isAnonymous(ctx)) return void (await ctx.reply(ANON_MSG));
+      const game = repo.getActiveGame(ctx.chat.id);
+      if (!game) return void (await ctx.reply("There is no active Secret Santa here. Start one with /santa."));
+      if (!(await isManager(ctx, game))) {
+        return void (await ctx.reply("Only the organizer or a group admin can do that."));
+      }
+      if (game.status !== "open") {
+        return void (await ctx.reply("The draw already happened — participants are locked."));
+      }
+
+      const { found, problems } = resolveTargets(ctx.message, knownMembers(repo, game), ctx.me);
+      if (found.length === 0 && problems.length === 0) {
+        return void (await ctx.reply(
+          `Usage: reply to someone's message with /${cmd}, or /${cmd} @user1 @user2`,
+        ));
+      }
+
+      const changed: Member[] = [];
+      const unchanged: Member[] = [];
+      for (const m of found) {
+        repo.rememberMember(ctx.chat.id, ctx.chat.title, m);
+        const inGame = game.participants.some((p) => p.id === m.id);
+        if (inGame === add) unchanged.push(m);
+        else if (repo.toggleParticipant(game.id, m, add) === add) changed.push(m);
+      }
+
+      const lines: string[] = [];
+      if (changed.length) {
+        lines.push(`${add ? "✅ Added" : "➖ Removed"}: ${changed.map(label).join(", ")}`);
+      }
+      if (unchanged.length) {
+        lines.push(`${add ? "Already in" : "Wasn't in the game"}: ${unchanged.map(label).join(", ")}`);
+      }
+      if (problems.length) {
+        lines.push("⚠️ Couldn't use:", ...problems.map((p) => `• ${esc(p)}`));
+        if (add) {
+          lines.push(
+            "<i>Tip: reply to their message with /addsanta, or ask them to tap “I'm in”.</i>",
+          );
+        }
+      }
+      await ctx.reply(lines.join("\n"), { parse_mode: "HTML" });
+      if (changed.length) await updatePanel(ctx, repo, game.id);
+    });
+  }
 
   g.command("help", (ctx) => ctx.reply(GROUP_HELP, { parse_mode: "HTML" }));
 
@@ -174,11 +225,37 @@ const GROUP_HELP = [
   "",
   "/santa — start a Secret Santa here (or show the current one)",
   "/cancelsanta — cancel it and delete all its data",
+  "/addsanta — add people: reply to their message, or /addsanta @user1 @user2",
+  "/removesanta — remove people (same way)",
   "",
-  "Members join with <b>I'm in</b>, or the organizer picks them with <b>Pick members</b>.",
+  "Members join with <b>I'm in</b>, or the organizer picks them with <b>Pick members</b> or /addsanta.",
+  "The organizer is whoever started the game; group admins can manage it too.",
   "After the draw, everyone opens a private chat with me to see who they gift and fill in a wishlist.",
   "Nobody in the group can see assignments or wishlists.",
 ].join("\n");
+
+const ANON_MSG =
+  "You're posting as an anonymous admin, so I can't tell who you are. " +
+  "Turn off “Remain anonymous” in your admin settings and try again.";
+
+/** Anonymous admins (GroupAnonymousBot) and posts sent as a channel/group. */
+function isAnonymous(ctx: Context): boolean {
+  return !!ctx.message?.sender_chat || ctx.from?.id === 1087968824;
+}
+
+/** Re-renders the game's panel message (when the change didn't come from its buttons). */
+async function updatePanel(ctx: Context, repo: Repo, gid: string): Promise<void> {
+  const game = repo.getGame(gid);
+  if (!game?.panelMessageId) return;
+  try {
+    await ctx.api.editMessageText(game.chatId, game.panelMessageId, panelText(game), {
+      parse_mode: "HTML",
+      reply_markup: panelKeyboard(game, ctx.me.username ?? ""),
+    });
+  } catch {
+    /* panel deleted or not modified */
+  }
+}
 
 function activeFromCb(repo: Repo, ctx: Context, gid: string): Game | undefined {
   const game = repo.getGame(gid);
@@ -226,7 +303,7 @@ function panelText(game: Game): string {
   lines.push("");
   if (game.status === "open") {
     lines.push(
-      `Tap <b>I'm in</b> to join, or the organizer can <b>pick members</b>. ` +
+      `Tap <b>I'm in</b> to join, or the organizer can <b>pick members</b> / use /addsanta. ` +
         `Then the organizer runs the draw (min ${MIN_PARTICIPANTS} people).`,
     );
   } else {

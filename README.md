@@ -7,8 +7,13 @@ framework built around modules and DI would only add boilerplate.
 
 **In the group**
 1. Add the bot to a group, then send `/santa`. The person who sends it becomes the organizer.
-2. People join with **🙋 I'm in**, or the organizer (or any group admin) taps
-   **👥 Pick members** and ticks people from the list.
+2. Add people in any of these ways:
+   - they tap **🙋 I'm in** themselves;
+   - the organizer (or any group admin) taps **👥 Pick members** and ticks people;
+   - the organizer replies to someone's message with `/addsanta`, or sends
+     `/addsanta @alice @bob`. `/removesanta` works the same way.
+
+   The organizer is whoever sent `/santa` first. Group admins can also manage the game.
 3. The organizer taps **🎲 Draw** (3 people minimum). The group only sees “draw done”
    and a button that opens the bot's private chat.
 
@@ -50,7 +55,12 @@ itself from:
 - people who join or leave,
 - group admins (loaded when `/santa` runs).
 
-The picker can only show those people. Anyone missing can tap **I'm in** themselves.
+The picker can only show those people. To add someone who's missing:
+- reply to any message of theirs with `/addsanta` (always works), or
+- mention them by picking them from Telegram's @ suggestion list. For people without a
+  username this always works. A typed `@username` only works if the bot has already seen
+  that person, because the Bot API can't look users up by username.
+- or they tap **I'm in** themselves.
 
 To let the bot see all messages and joins, do **one** of these:
 - make the bot a **group admin** (recommended; it also gets `chat_member` updates), or
@@ -83,7 +93,8 @@ src/
   crypto.ts   AES-GCM + HMAC keys (HKDF from SECRET_KEY), secure shuffle
   store.ts    encrypted KV store on node:sqlite
   repo.ts     domain model: chats, games, users, wishlists, draw
-  group.ts    group handlers: /santa, join, member picker, draw, cancel
+  group.ts    group handlers: /santa, join, member picker, /addsanta, draw, cancel
+  targets.ts  works out who /addsanta and /removesanta refer to
   private.ts  private-chat handlers: giftee, wishlist
   index.ts    wiring and startup
 ```
