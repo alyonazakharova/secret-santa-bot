@@ -19,12 +19,7 @@ export function panelText(game: Game): string {
         `Then the organizer runs the draw (min ${MIN_PARTICIPANTS} people).`,
     );
   } else if (game.status === "locked") {
-    const f = game.fair!;
-    lines.push(
-      "🔒 <b>Participants are locked.</b>",
-      `The draw uses public randomness from drand round <b>${f.round}</b> ` +
-        `(published at ${utcTime(f.publishAt)}). Commitment: <code>${f.commitment.slice(0, 16)}…</code>`,
-    );
+    lines.push(`🔒 <b>Participants are locked.</b> Drawing at ${utcTime(game.fair!.publishAt)}…`);
   } else {
     lines.push(
       "✅ <b>The draw is done!</b>",

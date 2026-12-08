@@ -207,7 +207,7 @@ export function groupHandlers(repo: Repo): Composer<Context> {
     } catch (e) {
       repo.unlock(game.id);
       console.error("Draw failed:", (e as Error).message);
-      await ctx.reply("⚠️ I couldn't reach the public randomness service (drand). Nothing was drawn; try again in a minute.");
+      await ctx.reply("⚠️ Something went wrong, nothing was drawn. Please try again in a minute.");
     }
   });
 

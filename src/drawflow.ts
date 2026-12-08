@@ -26,16 +26,9 @@ export async function startDraw(api: Api, repo: Repo, game: Game, botUsername: s
 
   const lines = [
     `🔒 <b>Draw locked in</b>${f.attempt > 1 ? ` (attempt #${f.attempt})` : ""}`,
-    "",
     `<b>Participants (${f.participants.length}):</b> ${locked.participants.map(label).join(", ")}`,
     "",
-    `<b>Commitment:</b> <code>${f.commitment}</code>`,
-    "It locks a secret value and the participant list, and reveals nothing about who gifts whom.",
-    "",
-    `<b>Public randomness:</b> drand quicknet round <b>${round}</b>, published at ${utcTime(publishAt)}, ` +
-      "after this message, so nobody (including me and the organizer) can know it now.",
-    "",
-    "<i>Who gifts whom stays secret: each person only ever learns their own giftee.</i>",
+    `Drawing at ${utcTime(publishAt)}…`,
   ];
   const msg = await api.sendMessage(locked.chatId, lines.join("\n"), { parse_mode: "HTML" });
 
@@ -45,8 +38,7 @@ export async function startDraw(api: Api, repo: Repo, game: Game, botUsername: s
     repo.unlock(locked.id);
     await api.sendMessage(
       locked.chatId,
-      `⚠️ Attempt #${f.attempt} is void: the lock-in message above arrived too close to round ${round}. ` +
-        "Please tap Draw again.",
+      "⚠️ That didn't go through in time. Please tap Draw again.",
     );
     await updatePanelMessage(api, repo.getGame(locked.id)!, botUsername);
     return;
@@ -86,12 +78,10 @@ export function resumePendingDraws(api: Api, repo: Repo, botUsername: string): v
 }
 
 async function announceDrawn(api: Api, repo: Repo, game: Game, botUsername: string): Promise<void> {
-  const f = game.fair!;
   await updatePanelMessage(api, game, botUsername);
   await api.sendMessage(
     game.chatId,
-    `🎲 <b>The draw is done!</b> drand round ${f.round} gave <code>${f.randomness!.slice(0, 16)}…</code>\n` +
-      "Check your private chat with me to see who you're gifting. 🤫",
+    "🎲 <b>The draw is done!</b>\nCheck your private chat with me to see who you're gifting. 🤫",
     { parse_mode: "HTML" },
   );
 
