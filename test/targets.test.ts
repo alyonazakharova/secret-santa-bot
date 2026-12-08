@@ -76,3 +76,10 @@ test("forum topic header reply is ignored", () => {
   const r = resolveTargets(msg("/addsanta", { reply_to_message: header as any }), known, me);
   assert.deepEqual(r, { found: [], problems: [] });
 });
+
+test("reply to the bot's own prompt is ignored when its id is given", () => {
+  const prompt = msg("Who should I add?", { message_id: 77, from: { id: 999, is_bot: true, first_name: "Santa" } });
+  const r = resolveTargets(msg("@alice", { reply_to_message: prompt as any }), known, me, 77);
+  assert.deepEqual(ids(r), [1]);
+  assert.deepEqual(r.problems, []);
+});

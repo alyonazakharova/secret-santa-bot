@@ -20,6 +20,8 @@ export function resolveTargets(
   msg: Message,
   known: readonly Member[],
   me: { id: number; username?: string },
+  /** A bot prompt the message replies to: don't treat that reply as a target. */
+  ignoreReplyTo?: number,
 ): Targets {
   const byId = new Map<number, Member>();
   const problems: string[] = [];
@@ -27,7 +29,7 @@ export function resolveTargets(
 
   const reply = msg.reply_to_message;
   // In forum topics every message "replies" to the topic header; ignore that.
-  if (reply && !reply.forum_topic_created) {
+  if (reply && !reply.forum_topic_created && reply.message_id !== ignoreReplyTo) {
     if (reply.sender_chat) problems.push("the replied message was sent on behalf of a channel/group");
     else if (reply.from && !reply.from.is_bot) add(toMember(reply.from));
     else if (reply.from?.is_bot) problems.push("bots can't take part");

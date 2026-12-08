@@ -40,7 +40,7 @@ test("database file contains no plaintext", () => {
   const g = repo.createGame(-100987654321, "SuperSecretGroup", alice);
   repo.toggleParticipant(g.id, { id: 222222222, name: "BobUniqueName" });
   repo.toggleParticipant(g.id, { id: 333333333, name: "CarolUniqueName" });
-  repo.addWish(g.id, alice.id, "PinkUnicornSlippers");
+  repo.addWishes(g.id, alice.id, ["PinkUnicornSlippers"]);
   repo.draw(g.id);
   store.close();
 
@@ -63,7 +63,7 @@ test("repo flow: join, draw, wishlist, privacy helpers", () => {
   repo.toggleParticipant(g.id, m(2));
   assert.throws(() => repo.draw(g.id), /at least 3/);
   repo.toggleParticipant(g.id, m(3));
-  repo.addWish(g.id, 2, "socks");
+  repo.addWishes(g.id, 2, ["socks"]);
   const drawn = repo.draw(g.id);
   assert.equal(repo.toggleParticipant(g.id, m(4)), undefined, "locked after draw");
 

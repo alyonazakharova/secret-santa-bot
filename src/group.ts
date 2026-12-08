@@ -2,7 +2,7 @@ import { Composer, InlineKeyboard, type Context } from "grammy";
 import { MIN_PARTICIPANTS, type Game, type Member, type Repo } from "./repo.js";
 import { esc, label, short, toMember } from "./util.js";
 import { sendMenu } from "./private.js";
-import { resolveTargets } from "./targets.js";
+import { resolveTargets, type Targets } from "./targets.js";
 
 const PAGE_SIZE = 12;
 
@@ -40,6 +40,21 @@ export function groupHandlers(repo: Repo): Composer<Context> {
     else repo.rememberMember(ctx.chat.id, ctx.chat.title, toMember(m.user));
   });
 
+  // Intro when the bot is added; thanks when it's made admin.
+  g.on("my_chat_member", async (ctx) => {
+    const before = ctx.myChatMember.old_chat_member.status;
+    const now = ctx.myChatMember.new_chat_member.status;
+    const wasOut = before === "left" || before === "kicked";
+    const isIn = now === "member" || now === "administrator";
+    if (wasOut && isIn) {
+      await ctx.reply(INTRO(now === "administrator"), { parse_mode: "HTML" });
+    } else if (before === "member" && now === "administrator") {
+      await ctx.reply("👍 Thanks for making me an admin! Now I can see who's in the chat for <b>Pick members</b>.", {
+        parse_mode: "HTML",
+      });
+    }
+  });
+
   // Group -> supergroup upgrade changes the chat id; move our data along.
   g.on("message:migrate_to_chat_id", (ctx) => {
     repo.migrateChat(ctx.chat.id, ctx.message.migrate_to_chat_id);
@@ -73,53 +88,55 @@ export function groupHandlers(repo: Repo): Composer<Context> {
   });
 
   // /addsanta, /removesanta — reply to someone's message, and/or mention people.
+  // Telegram sends a command picked from the menu immediately, so a bare
+  // /addsanta opens a reply box and waits for the people to be tagged.
   for (const [cmd, add] of [["addsanta", true], ["removesanta", false]] as const) {
     g.command(cmd, async (ctx) => {
-      if (isAnonymous(ctx)) return void (await ctx.reply(ANON_MSG));
-      const game = repo.getActiveGame(ctx.chat.id);
-      if (!game) return void (await ctx.reply("There is no active Secret Santa here. Start one with /santa."));
-      if (!(await isManager(ctx, game))) {
-        return void (await ctx.reply("Only the organizer or a group admin can do that."));
-      }
-      if (game.status !== "open") {
-        return void (await ctx.reply("The draw already happened — participants are locked."));
-      }
+      const game = await manageableGame(ctx, repo);
+      if (!game) return;
+      const t = resolveTargets(ctx.message, knownMembers(repo, game), ctx.me);
+      if (t.found.length || t.problems.length) return applyTargets(ctx, repo, game, add, t);
 
-      const { found, problems } = resolveTargets(ctx.message, knownMembers(repo, game), ctx.me);
-      if (found.length === 0 && problems.length === 0) {
-        return void (await ctx.reply(
-          `Usage: reply to someone's message with /${cmd}, or /${cmd} @user1 @user2`,
-        ));
-      }
-
-      const changed: Member[] = [];
-      const unchanged: Member[] = [];
-      for (const m of found) {
-        repo.rememberMember(ctx.chat.id, ctx.chat.title, m);
-        const inGame = game.participants.some((p) => p.id === m.id);
-        if (inGame === add) unchanged.push(m);
-        else if (repo.toggleParticipant(game.id, m, add) === add) changed.push(m);
-      }
-
-      const lines: string[] = [];
-      if (changed.length) {
-        lines.push(`${add ? "✅ Added" : "➖ Removed"}: ${changed.map(label).join(", ")}`);
-      }
-      if (unchanged.length) {
-        lines.push(`${add ? "Already in" : "Wasn't in the game"}: ${unchanged.map(label).join(", ")}`);
-      }
-      if (problems.length) {
-        lines.push("⚠️ Couldn't use:", ...problems.map((p) => `• ${esc(p)}`));
-        if (add) {
-          lines.push(
-            "<i>Tip: reply to their message with /addsanta, or ask them to tap “I'm in”.</i>",
-          );
-        }
-      }
-      await ctx.reply(lines.join("\n"), { parse_mode: "HTML" });
-      if (changed.length) await updatePanel(ctx, repo, game.id);
+      const prompt = await ctx.reply(
+        add
+          ? "👥 Who should I add? Tag them in your reply (type @ to pick people), as many as you like."
+          : "👥 Who should I remove? Tag them in your reply.",
+        {
+          reply_parameters: { message_id: ctx.message.message_id },
+          reply_markup: { force_reply: true, selective: true, input_field_placeholder: "@name @name" },
+        },
+      );
+      pending.set(pendingKey(ctx.chat.id, ctx.from.id), {
+        add,
+        promptId: prompt.message_id,
+        until: Date.now() + PENDING_TTL_MS,
+      });
     });
   }
+
+  // The follow-up to a bare /addsanta: a reply to the prompt, or any message
+  // from the same person that tags someone.
+  g.on("message", async (ctx, next) => {
+    const key = pendingKey(ctx.chat.id, ctx.from.id);
+    const p = pending.get(key);
+    if (!p || p.until < Date.now()) {
+      pending.delete(key);
+      return next();
+    }
+    const msg = ctx.message;
+    const repliesToPrompt = msg.reply_to_message?.message_id === p.promptId;
+    const tags = (msg.entities ?? []).some((e) => e.type === "mention" || e.type === "text_mention");
+    if (!repliesToPrompt && !tags) return next();
+    pending.delete(key);
+
+    const game = await manageableGame(ctx, repo);
+    if (!game) return;
+    const t = resolveTargets(msg, knownMembers(repo, game), ctx.me, p.promptId);
+    if (!t.found.length && !t.problems.length) {
+      return void (await ctx.reply(`I didn't find anyone tagged there. Try /${p.add ? "addsanta" : "removesanta"} again.`));
+    }
+    await applyTargets(ctx, repo, game, p.add, t);
+  });
 
   g.command("help", (ctx) => ctx.reply(GROUP_HELP, { parse_mode: "HTML" }));
 
@@ -219,6 +236,73 @@ export function groupHandlers(repo: Repo): Composer<Context> {
 }
 
 // ---------------------------------------------------------------------------
+
+/** Bare /addsanta waiting for the person to tag people. Memory only. */
+interface PendingTargets {
+  add: boolean;
+  promptId: number;
+  until: number;
+}
+const PENDING_TTL_MS = 5 * 60_000;
+const pending = new Map<string, PendingTargets>();
+const pendingKey = (chatId: number, userId: number) => `${chatId}:${userId}`;
+
+/** Active, still-open game that the sender may manage; replies with the reason otherwise. */
+async function manageableGame(ctx: Context, repo: Repo): Promise<Game | undefined> {
+  if (isAnonymous(ctx)) return void (await ctx.reply(ANON_MSG));
+  const game = repo.getActiveGame(ctx.chat!.id);
+  if (!game) return void (await ctx.reply("There is no active Secret Santa here. Start one with /santa."));
+  if (!(await isManager(ctx, game))) {
+    return void (await ctx.reply("Only the organizer or a group admin can do that."));
+  }
+  if (game.status !== "open") {
+    return void (await ctx.reply("The draw already happened — participants are locked."));
+  }
+  return game;
+}
+
+async function applyTargets(ctx: Context, repo: Repo, game: Game, add: boolean, t: Targets): Promise<void> {
+  const chat = ctx.chat as { id: number; title: string };
+  const changed: Member[] = [];
+  const unchanged: Member[] = [];
+  for (const m of t.found) {
+    repo.rememberMember(chat.id, chat.title, m);
+    const inGame = game.participants.some((p) => p.id === m.id);
+    if (inGame === add) unchanged.push(m);
+    else if (repo.toggleParticipant(game.id, m, add) === add) changed.push(m);
+  }
+
+  const lines: string[] = [];
+  if (changed.length) lines.push(`${add ? "✅ Added" : "➖ Removed"}: ${changed.map(label).join(", ")}`);
+  if (unchanged.length) {
+    lines.push(`${add ? "Already in" : "Wasn't in the game"}: ${unchanged.map(label).join(", ")}`);
+  }
+  if (t.problems.length) {
+    lines.push("⚠️ Couldn't use:", ...t.problems.map((p) => `• ${esc(p)}`));
+    if (add) lines.push("<i>Tip: reply to their message with /addsanta, or ask them to tap “I'm in”.</i>");
+  }
+  await ctx.reply(lines.join("\n"), { parse_mode: "HTML" });
+  if (changed.length) await updatePanel(ctx, repo, game.id);
+}
+
+const INTRO = (isAdmin: boolean) =>
+  [
+    "🎅 <b>Ho-ho-ho! I'm your Secret Santa helper.</b>",
+    "",
+    "1. Send /santa to start a game. Whoever sends it is the organizer.",
+    "2. People join with <b>I'm in</b>, or the organizer adds them (<b>Pick members</b> or /addsanta).",
+    "3. The organizer runs the draw.",
+    "",
+    "Then everyone opens a private chat with me to see who they're gifting and fill in a wishlist. " +
+      "Nobody else sees your giftee or your wishlist. 🤫",
+    ...(isAdmin
+      ? []
+      : [
+          "",
+          "<i>Tip: make me an admin (no special rights needed) so I can see everyone in the chat " +
+            "for Pick members. Telegram doesn't let bots list members otherwise.</i>",
+        ]),
+  ].join("\n");
 
 const GROUP_HELP = [
   "<b>🎅 Secret Santa</b>",

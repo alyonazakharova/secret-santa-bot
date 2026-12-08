@@ -1,6 +1,13 @@
 import { Composer, InlineKeyboard, type Api, type Context } from "grammy";
-import { MAX_ITEM_LEN, type Game, type Repo, type WishItem } from "./repo.js";
-import { esc, label, short } from "./util.js";
+import { MAX_ITEM_LEN, MAX_ITEMS, type Game, type Repo, type WishItem } from "./repo.js";
+import { esc, label, parseItems, short } from "./util.js";
+
+/** Adding mode ends by itself after this much inactivity. */
+const ADDING_TIMEOUT_MS = 15 * 60_000;
+/** Wait this long after the last wishlist change before pinging the Santa. */
+const NOTIFY_DELAY_MS = 2 * 60_000;
+/** Remove buttons per keyboard row. */
+const REMOVE_PER_ROW = 5;
 
 /**
  * Handlers for private chats. Every handler re-checks that the user is a
@@ -28,23 +35,20 @@ export function privateHandlers(repo: Repo): Composer<Context> {
 
   p.command("help", (ctx) => ctx.reply(PRIVATE_HELP, { parse_mode: "HTML" }));
 
-  p.command("cancel", async (ctx) => {
-    const u = repo.getUser(ctx.from.id);
-    delete u.awaitingItemFor;
-    repo.saveUser(ctx.from.id, u);
-    await ctx.reply("OK, cancelled.");
+  p.command(["done", "cancel"], async (ctx) => {
+    const gid = stopAdding(repo, ctx.from.id);
+    const game = gid ? participantGame(repo, ctx.from.id, gid) : undefined;
+    if (game) await showMyList(ctx, repo, game, false);
+    else await ctx.reply("OK.");
   });
 
   // /add <text>  — add to the currently selected game's wishlist
   p.command("add", async (ctx) => {
     const game = currentGame(repo, ctx.from.id);
     if (!game) return showHome(ctx.api, repo, ctx.from.id, repo.userGames(ctx.from.id), true);
-    const text = ctx.match.trim();
-    if (!text) {
-      setAwaiting(repo, ctx.from.id, game.id);
-      return void (await ctx.reply("Send me the item you'd like (or /cancel)."));
-    }
-    await addItem(ctx, repo, game, text);
+    const items = parseItems(ctx.match);
+    if (!items.length) return startAdding(ctx, repo, game);
+    await addItems(ctx, repo, game, items, false);
   });
 
   // sg:<gid> select game
@@ -97,15 +101,19 @@ export function privateHandlers(repo: Repo): Composer<Context> {
     if (game) await showMyList(ctx, repo, game, false);
   });
 
-  // wa:<gid>  add item -> next text message
+  // wa:<gid>  enter adding mode: every message becomes item(s) until Done
   p.callbackQuery(/^wa:(.+)$/, async (ctx) => {
     const game = participantGame(repo, ctx.from.id, ctx.match[1]!);
     await ctx.answerCallbackQuery();
-    if (!game) return;
-    setAwaiting(repo, ctx.from.id, game.id);
-    await ctx.reply(
-      "✍️ Send me the item (one per message — link, size, color, whatever helps). /cancel to stop.",
-    );
+    if (game) await startAdding(ctx, repo, game);
+  });
+
+  // wd:<gid>  leave adding mode
+  p.callbackQuery(/^wd:(.+)$/, async (ctx) => {
+    stopAdding(repo, ctx.from.id);
+    await ctx.answerCallbackQuery({ text: "Saved ✅" });
+    const game = participantGame(repo, ctx.from.id, ctx.match[1]!);
+    if (game) await showMyList(ctx, repo, game, false);
   });
 
   // wr:<gid>:<itemId>  remove item
@@ -115,19 +123,21 @@ export function privateHandlers(repo: Repo): Composer<Context> {
     repo.removeWish(game.id, ctx.from.id, ctx.match[2]!);
     await ctx.answerCallbackQuery({ text: "Removed." });
     await showMyList(ctx, repo, game, true);
-    await notifyGiver(ctx.api, repo, game, ctx.from.id);
+    notifyGiver(ctx.api, repo, game.id, ctx.from.id);
   });
 
-  // Free text: wishlist item if we're waiting for one.
+  // Free text while in adding mode: each line becomes an item.
   p.on("message:text", async (ctx) => {
     const u = repo.getUser(ctx.from.id);
-    const game = u.awaitingItemFor ? participantGame(repo, ctx.from.id, u.awaitingItemFor) : undefined;
+    const fresh = u.awaitingItemFor && Date.now() - (u.awaitingSince ?? 0) < ADDING_TIMEOUT_MS;
+    const game = fresh ? participantGame(repo, ctx.from.id, u.awaitingItemFor!) : undefined;
     if (!game) {
+      if (u.awaitingItemFor) stopAdding(repo, ctx.from.id);
       return showHome(ctx.api, repo, ctx.from.id, repo.userGames(ctx.from.id), true);
     }
-    delete u.awaitingItemFor;
+    u.awaitingSince = Date.now();
     repo.saveUser(ctx.from.id, u);
-    await addItem(ctx, repo, game, ctx.message.text);
+    await addItems(ctx, repo, game, parseItems(ctx.message.text), true);
   });
 
   return c;
@@ -139,8 +149,9 @@ const PRIVATE_HELP = [
   "<b>🎅 Secret Santa — private menu</b>",
   "",
   "/menu — your Secret Santa games",
-  "/add &lt;item&gt; — add something to your wishlist",
-  "/cancel — stop adding an item",
+  "/add — start adding wishes: send them one by one or several lines at once, then /done",
+  "/add &lt;item&gt; — add one item right away (several lines = several items)",
+  "/done — stop adding",
   "",
   "Only you can see who you're gifting. Your wishlist is visible only to you and your Secret Santa.",
 ].join("\n");
@@ -156,11 +167,32 @@ function currentGame(repo: Repo, userId: number): Game | undefined {
   return games.find((g) => g.id === u.currentGameId) ?? (games.length === 1 ? games[0] : undefined);
 }
 
-function setAwaiting(repo: Repo, userId: number, gid: string): void {
+async function startAdding(ctx: Context, repo: Repo, game: Game): Promise<void> {
+  const userId = ctx.from!.id;
   const u = repo.getUser(userId);
-  u.awaitingItemFor = gid;
-  u.currentGameId = gid;
+  u.awaitingItemFor = game.id;
+  u.awaitingSince = Date.now();
+  u.currentGameId = game.id;
   repo.saveUser(userId, u);
+  await ctx.reply(
+    "✍️ Send me your wishes. Each message is an item, or put several in one message, one per line. " +
+      "Links, sizes and colors all help.\n\nTap <b>Done</b> (or /done) when you're finished.",
+    { parse_mode: "HTML", reply_markup: doneKeyboard(game.id) },
+  );
+}
+
+/** Leaves adding mode; returns the game it was for. */
+function stopAdding(repo: Repo, userId: number): string | undefined {
+  const u = repo.getUser(userId);
+  const gid = u.awaitingItemFor;
+  delete u.awaitingItemFor;
+  delete u.awaitingSince;
+  repo.saveUser(userId, u);
+  return gid;
+}
+
+function doneKeyboard(gid: string): InlineKeyboard {
+  return new InlineKeyboard().text("✔ Done", `wd:${gid}`);
 }
 
 function formatList(items: WishItem[], empty: string): string {
@@ -195,7 +227,7 @@ export async function sendMenu(api: Api, repo: Repo, userId: number, game: Game,
   const drawn = game.status === "drawn";
   const kb = new InlineKeyboard();
   if (drawn) kb.text("🎁 Who am I gifting?", `gf:${game.id}`).row();
-  kb.text("📝 My wishlist", `wl:${game.id}`).text("➕ Add wish", `wa:${game.id}`).row();
+  kb.text("📝 My wishlist", `wl:${game.id}`).text("➕ Add wishes", `wa:${game.id}`).row();
   if (repo.getUser(userId).gameIds.length > 1) kb.text("🔁 Switch group", "sw");
 
   const lines = [];
@@ -214,11 +246,18 @@ async function showMyList(ctx: Context, repo: Repo, game: Game, edit: boolean) {
   const userId = ctx.from!.id;
   const items = repo.getWishlist(game.id, userId);
   const kb = new InlineKeyboard();
-  for (const i of items) kb.text(`❌ ${short(i.text, 40)}`, `wr:${game.id}:${i.id}`).row();
-  kb.text("➕ Add wish", `wa:${game.id}`).text("« Menu", `mn:${game.id}`);
+  // Telegram centers button text, so "❌ <item text>" buttons put the ❌ at a
+  // different spot each time. Numbered buttons in a grid line up neatly; the
+  // numbers match the list in the message.
+  items.forEach((i, n) => {
+    kb.text(`❌ ${n + 1}`, `wr:${game.id}:${i.id}`);
+    if (n % REMOVE_PER_ROW === REMOVE_PER_ROW - 1) kb.row();
+  });
+  if (items.length) kb.row();
+  kb.text("➕ Add wishes", `wa:${game.id}`).text("« Menu", `mn:${game.id}`);
   const text = [
     `📝 <b>Your wishlist</b> — ${esc(game.chatTitle)}`,
-    "<i>Only your Secret Santa can see it. Tap ❌ to remove an item.</i>",
+    "<i>Only your Secret Santa can see it. Tap ❌ with an item's number to remove it.</i>",
     "",
     formatList(items, "<i>empty</i>"),
   ].join("\n");
@@ -232,32 +271,60 @@ async function showMyList(ctx: Context, repo: Repo, game: Game, edit: boolean) {
   await ctx.reply(text, { parse_mode: "HTML", reply_markup: kb });
 }
 
-async function addItem(ctx: Context, repo: Repo, game: Game, text: string) {
-  if (!text.trim()) return void (await ctx.reply("That item is empty."));
-  if (text.length > MAX_ITEM_LEN) {
-    await ctx.reply(`Note: items are limited to ${MAX_ITEM_LEN} characters, I trimmed it.`);
+/**
+ * Adds items and confirms. In adding mode (`adding`), the reply is short and
+ * offers Done; otherwise it shows the full list.
+ */
+async function addItems(ctx: Context, repo: Repo, game: Game, items: string[], adding: boolean) {
+  if (!items.length) return void (await ctx.reply("That message has no items in it."));
+  const userId = ctx.from!.id;
+  const { added, skipped, total } = repo.addWishes(game.id, userId, items);
+  const trimmed = items.some((t) => t.length > MAX_ITEM_LEN);
+
+  if (added.length) notifyGiver(ctx.api, repo, game.id, userId);
+  if (!adding) return showMyList(ctx, repo, game, false);
+
+  const lines: string[] = [];
+  if (added.length === 1) lines.push(`✅ Added: ${esc(added[0]!.text)}`);
+  else if (added.length > 1) lines.push(`✅ Added ${added.length}:`, ...added.map((i) => `• ${esc(i.text)}`));
+  if (trimmed) lines.push(`<i>Items are limited to ${MAX_ITEM_LEN} characters, so I shortened the long ones.</i>`);
+  if (skipped) {
+    lines.push(`⚠️ Your wishlist is full (${MAX_ITEMS} items), so ${skipped} item(s) weren't added.`);
+    stopAdding(repo, userId);
+    return void (await ctx.reply(lines.join("\n"), { parse_mode: "HTML" }).then(() => showMyList(ctx, repo, game, false)));
   }
-  try {
-    repo.addWish(game.id, ctx.from!.id, text);
-  } catch (e) {
-    return void (await ctx.reply((e as Error).message));
-  }
-  await showMyList(ctx, repo, game, false);
-  await notifyGiver(ctx.api, repo, game, ctx.from!.id);
+  lines.push("", `<i>${total} item(s) in your wishlist. Send more, or tap Done.</i>`);
+  await ctx.reply(lines.join("\n"), { parse_mode: "HTML", reply_markup: doneKeyboard(game.id) });
 }
 
-/** Pings the Secret Santa of `receiverId` — without telling the receiver anything. */
-async function notifyGiver(api: Api, repo: Repo, game: Game, receiverId: number) {
-  if (game.status !== "drawn") return;
-  const giver = repo.giverOf(game, receiverId);
-  if (giver === undefined) return;
-  try {
-    await api.sendMessage(
-      giver,
-      `🔔 Your giftee in <b>${esc(game.chatTitle)}</b> updated their wishlist.`,
-      { parse_mode: "HTML", reply_markup: new InlineKeyboard().text("🎁 Show it", `gf:${game.id}`) },
-    );
-  } catch {
-    /* giver hasn't started the bot */
-  }
+/**
+ * Pings the Secret Santa of `receiverId` that their giftee's wishlist changed,
+ * without telling the receiver anything. Changes are batched: the ping goes
+ * out NOTIFY_DELAY_MS after the last change, so adding 10 items = 1 message.
+ * (Pending pings live in memory only and are lost on restart.)
+ */
+const pendingNotify = new Map<string, NodeJS.Timeout>();
+
+function notifyGiver(api: Api, repo: Repo, gameId: string, receiverId: number): void {
+  const key = `${gameId}:${receiverId}`;
+  clearTimeout(pendingNotify.get(key));
+  pendingNotify.set(
+    key,
+    setTimeout(async () => {
+      pendingNotify.delete(key);
+      const game = repo.getGame(gameId);
+      if (game?.status !== "drawn") return;
+      const giver = repo.giverOf(game, receiverId);
+      if (giver === undefined) return;
+      try {
+        await api.sendMessage(
+          giver,
+          `🔔 Your giftee in <b>${esc(game.chatTitle)}</b> updated their wishlist.`,
+          { parse_mode: "HTML", reply_markup: new InlineKeyboard().text("🎁 Show it", `gf:${game.id}`) },
+        );
+      } catch {
+        /* giver hasn't started the bot */
+      }
+    }, NOTIFY_DELAY_MS).unref(),
+  );
 }

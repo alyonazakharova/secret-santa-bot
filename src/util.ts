@@ -24,3 +24,14 @@ export function mention(m: Member): string {
 export function short(s: string, n = 28): string {
   return s.length > n ? s.slice(0, n - 1) + "…" : s;
 }
+
+/**
+ * Splits a message into wishlist items: one per line, with list markers
+ * ("- ", "• ", "1. ", "2) ") stripped and blank lines dropped.
+ */
+export function parseItems(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((l) => l.trim().replace(/^(?:[-*•·–]|\d{1,3}[.)])\s+/, "").trim())
+    .filter(Boolean);
+}

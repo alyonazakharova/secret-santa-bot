@@ -6,12 +6,14 @@ framework built around modules and DI would only add boilerplate.
 ## How it works
 
 **In the group**
-1. Add the bot to a group, then send `/santa`. The person who sends it becomes the organizer.
+1. Add the bot to a group. It posts a short intro. Then send `/santa`; whoever sends it becomes the organizer.
 2. Add people in any of these ways:
    - they tap **🙋 I'm in** themselves;
    - the organizer (or any group admin) taps **👥 Pick members** and ticks people;
    - the organizer replies to someone's message with `/addsanta`, or sends
-     `/addsanta @alice @bob`. `/removesanta` works the same way.
+     `/addsanta @alice @bob`. Sending `/addsanta` alone (for example, picking it from
+     the command menu) opens a reply box, and the bot waits for you to tag people.
+     `/removesanta` works the same way.
 
    The organizer is whoever sent `/santa` first. Group admins can also manage the game.
 3. The organizer taps **🎲 Draw** (3 people minimum). The group only sees “draw done”
@@ -19,9 +21,14 @@ framework built around modules and DI would only add boilerplate.
 
 **In a private chat with the bot**
 - **🎁 Who am I gifting?** shows your person and their wishlist.
-- **📝 My wishlist / ➕ Add wish** (or `/add socks, size 42`). Tap ❌ to remove an item.
-- If your giftee changes their wishlist after the draw, you get a notification.
-- If you're in several groups, **🔁 Switch group** lets you pick one.
+- **📝 My wishlist / ➕ Add wishes**: after tapping *Add wishes*, every message becomes an
+  item until you tap **Done** (or send `/done`). One message can hold several items, one per
+  line; list markers such as `-`, `•` and `1.` are removed. Adding mode ends on its own after
+  15 minutes of inactivity. `/add socks, size 42` adds an item straight away. Tap ❌ to remove an item.
+- If your giftee changes their wishlist after the draw, you get one notification about 2 minutes after their last change, so 10 new items mean one message, not ten.
+- **Several groups:** each group has its own game, draw and wishlists. The same person in
+  two groups has two separate wishlists and may get different giftees. In the private chat
+  they pick the group (**🔁 Switch group**), and the button in a group's message opens that group's game.
 
 **Privacy rules**
 - You see only your own giftee, never anyone else's assignment.

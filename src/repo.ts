@@ -33,8 +33,13 @@ export interface Game {
 export interface UserRecord {
   gameIds: string[];
   currentGameId?: string;
-  /** Set when the user pressed "Add item" and the next text is a wishlist item. */
+  /**
+   * "Adding mode": while set, every text message in the private chat becomes
+   * wishlist item(s) for this game, until the user taps Done or it expires.
+   */
   awaitingItemFor?: string;
+  /** When adding mode was last used (ms). */
+  awaitingSince?: number;
 }
 
 export interface WishItem {
@@ -230,7 +235,10 @@ export class Repo {
       if (!u) return u;
       u.gameIds = u.gameIds.filter((id) => id !== gameId);
       if (u.currentGameId === gameId) delete u.currentGameId;
-      if (u.awaitingItemFor === gameId) delete u.awaitingItemFor;
+      if (u.awaitingItemFor === gameId) {
+        delete u.awaitingItemFor;
+        delete u.awaitingSince;
+      }
       return u;
     });
   }
@@ -240,14 +248,29 @@ export class Repo {
     return this.s.get<WishItem[]>("wish", gameId, userId) ?? [];
   }
 
-  addWish(gameId: string, userId: number, text: string): WishItem[] {
-    const clean = text.trim().slice(0, MAX_ITEM_LEN);
-    return this.s.update<WishItem[]>("wish", [gameId, userId], (cur) => {
+  /**
+   * Adds several items at once (atomically). Items beyond MAX_ITEMS are not
+   * added; `skipped` says how many.
+   */
+  addWishes(gameId: string, userId: number, texts: string[]): { added: WishItem[]; skipped: number; total: number } {
+    const added: WishItem[] = [];
+    let skipped = 0;
+    const list = this.s.update<WishItem[]>("wish", [gameId, userId], (cur) => {
       const list = cur ?? [];
-      if (list.length >= MAX_ITEMS) throw new Error(`Wishlist is limited to ${MAX_ITEMS} items`);
-      list.push({ id: randomId(4), text: clean });
+      for (const t of texts) {
+        const clean = t.trim().slice(0, MAX_ITEM_LEN);
+        if (!clean) continue;
+        if (list.length >= MAX_ITEMS) {
+          skipped++;
+          continue;
+        }
+        const item = { id: randomId(4), text: clean };
+        list.push(item);
+        added.push(item);
+      }
       return list;
     })!;
+    return { added, skipped, total: list.length };
   }
 
   removeWish(gameId: string, userId: number, itemId: string): WishItem[] {
