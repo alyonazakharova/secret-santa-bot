@@ -66,26 +66,27 @@ Nobody can draw themselves, and nobody ends up paired back with their own Santa 
 
 ## How the draw works
 
-The draw uses public randomness, so whoever runs the bot can't choose the result:
+The draw uses public randomness, so whoever runs the bot can't pick the result:
 
-1. **Lock-in.** When the organizer taps Draw, the bot picks a secret random value (the
-   *salt*) and posts a **commitment** in the group: the SHA-256 hash of the salt and the
-   sorted participant list. It locks both without revealing anything. The same message
-   names a **future round of [drand](https://drand.love)**, a public randomness service run
-   by independent organisations that publishes an unpredictable number every 3 seconds.
+1. **Lock-in.** When the organizer taps Draw, the bot locks the participant list, picks a
+   secret random value (the *salt*) and posts a message in the group saying when the draw
+   will happen. The draw is tied to a **future round of [drand](https://drand.love)**, a
+   public randomness service run by independent organisations that publishes an
+   unpredictable number every 3 seconds.
 2. **Public randomness.** The bot checks that Telegram dated the lock-in message at least
-   3 seconds before that round is published; otherwise it voids the attempt publicly. When
-   the round comes out, the draw seed is the SHA-256 of salt + drand's number + participant
-   list. A deterministic generator shuffles the participants from that seed into one circle.
+   3 seconds before that round is published; otherwise it asks the organizer to tap Draw
+   again. When the round comes out, the draw seed is the SHA-256 of salt + drand's number +
+   participant list. A deterministic generator shuffles the participants from that seed into
+   one circle.
 
-The salt was fixed before drand's number existed, and nobody can choose drand's number, so
-the result couldn't be planned. Every lock-in is posted in the group with a number, so
-redrawing until someone likes the result would be visible.
+drand's number didn't exist when the list was locked, and nobody can choose it, so the result
+couldn't be planned in advance. Every lock-in is posted in the group (repeat attempts are
+numbered), so redrawing until someone likes the result would be visible.
 
 **The result stays secret.** Each person only ever learns their own giftee, and the full
-list of who gifts whom is never posted. The downside is that the draw can't be proven
-afterwards: that would require publishing the salt, which reveals every pair. The salt is
-kept in the encrypted database until `/cancelsanta`.
+list of who gifts whom is never posted. The downside is that the draw can't be checked
+from outside: the group has to trust that the bot runs this code. The salt is kept in the
+encrypted database until `/cancelsanta`.
 
 This also doesn't stop whoever runs the bot from **peeking**: the bot knows the assignments,
 so its operator can too. For that, have someone who isn't playing run the bot.
@@ -171,10 +172,10 @@ Tests: `npm test`.
 
 ```
 src/
-  crypto.ts   AES-GCM + HMAC keys (HKDF from SECRET_KEY), secure shuffle
+  crypto.ts   AES-GCM + HMAC keys (HKDF from SECRET_KEY)
   store.ts    encrypted KV store on node:sqlite
   repo.ts     domain model: chats, games, users, wishlists, draw state
-  fairdraw.ts the draw: commitment, drand, seeded shuffle
+  fairdraw.ts the draw: salt, drand, seeded shuffle
   drawflow.ts lock-in → wait for drand → finish → announce
   panel.ts    the game panel message in the group
   group.ts    group handlers: /santa, join, member picker, /addsanta, draw, cancel
