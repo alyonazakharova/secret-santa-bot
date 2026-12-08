@@ -15,20 +15,45 @@ framework built around modules and DI would only add boilerplate.
      the command menu) opens a reply box, and the bot waits for you to tag people.
      `/removesanta` works the same way.
 
-   The organizer is whoever sent `/santa` first. Group admins can also manage the game.
+   To remove someone, untick them in **Pick members** or use `/removesanta`.
 3. The organizer taps **🎲 Draw** (3 people minimum). The group only sees “draw done”
-   and a button that opens the bot's private chat.
+   and a button that opens the bot's private chat. After the draw the participant list
+   is locked.
+
+**Who can manage a game:** the organizer (whoever sent `/santa` first, admin or not) and
+any group admin or owner. That covers Pick members, `/addsanta`, `/removesanta`, Draw and
+Cancel. Anyone can tap **I'm in** to join or leave. Admins posting anonymously are asked to
+post as themselves, because the bot can't tell who they are.
+
+**The draw** shuffles participants with a cryptographically secure shuffle and puts them
+in one circle, where each person gifts the next. Nobody can draw themselves, and nobody
+ends up paired back with their own Santa (A→B and B→A).
 
 **In a private chat with the bot**
 - **🎁 Who am I gifting?** shows your person and their wishlist.
 - **📝 My wishlist / ➕ Add wishes**: after tapping *Add wishes*, every message becomes an
   item until you tap **Done** (or send `/done`). One message can hold several items, one per
   line; list markers such as `-`, `•` and `1.` are removed. Adding mode ends on its own after
-  15 minutes of inactivity. `/add socks, size 42` adds an item straight away. Tap ❌ to remove an item.
-- If your giftee changes their wishlist after the draw, you get one notification about 2 minutes after their last change, so 10 new items mean one message, not ten.
+  15 minutes of inactivity. `/add socks, size 42` adds an item straight away. Items are
+  numbered; tap the ❌ button with an item's number to remove it. Up to 30 items, each up to 300 characters.
+- If your giftee changes their wishlist after the draw, you get one notification about
+  2 minutes after their last change, so 10 new items mean one message, not ten. Pending
+  notifications are kept in memory, so a restart within those 2 minutes drops them.
 - **Several groups:** each group has its own game, draw and wishlists. The same person in
   two groups has two separate wishlists and may get different giftees. In the private chat
   they pick the group (**🔁 Switch group**), and the button in a group's message opens that group's game.
+
+**Commands**
+
+| where | command | what it does |
+|---|---|---|
+| group | `/santa` | start a game, or show the current one again |
+| group | `/addsanta`, `/removesanta` | add or remove people (reply to them, or tag them) |
+| group | `/cancelsanta` | cancel the game and delete all its data |
+| private | `/menu` | your games and the menu for each |
+| private | `/add [item]` | add an item, or turn on adding mode |
+| private | `/done` | turn off adding mode |
+| both | `/help` | how it works |
 
 **Privacy rules**
 - You see only your own giftee, never anyone else's assignment.
@@ -51,6 +76,10 @@ holds no readable names, usernames, IDs, group titles, wishlists or assignments
 > ⚠️ If you lose `SECRET_KEY`, the data is gone for good. If it leaks, all of the data can be read.
 > Keep it out of git; `.env` is already in `.gitignore`.
 
+The database is at `DB_PATH` (default `./data/santa.db`). Whoever holds `SECRET_KEY` can
+decrypt every row, so the bot's operator can technically see all assignments and wishlists.
+The encryption protects a leaked database file, not against the person running the bot.
+
 Data is decrypted only in memory while the bot is running. Telegram's servers still see
 the messages, as they do for every bot; nothing can stop that.
 
@@ -70,8 +99,14 @@ The picker can only show those people. To add someone who's missing:
 - or they tap **I'm in** themselves.
 
 To let the bot see all messages and joins, do **one** of these:
-- make the bot a **group admin** (recommended; it also gets `chat_member` updates), or
-- in @BotFather: `/setprivacy` → *Disable*. Then remove the bot and add it to the group again.
+- make the bot a **group admin** (recommended; it also gets `chat_member` updates). It needs
+  no special rights. To add it as an admin in one step, open
+  `https://t.me/<bot_username>?startgroup=santa&admin=post_messages` and pick the group;
+- or in @BotFather: `/setprivacy` → *Disable*. Then remove the bot and add it to the group again.
+
+Even as an admin, the bot only sees people from the moment it joins. Members who were
+already there and stay silent remain unknown until they write, tap **I'm in**, or get tagged
+with `/addsanta`.
 
 ## Setup
 
@@ -80,8 +115,8 @@ Requires Node ≥ 22.13 (it uses the built-in `node:sqlite`, so there are no nat
 ```bash
 npm install
 cp .env.example .env
-npm run gen-key        # paste into SECRET_KEY
-# put the @BotFather token into BOT_TOKEN
+npm run gen-key        # paste into SECRET_KEY (not BOT_TOKEN)
+# put the @BotFather token (123456789:AA...) into BOT_TOKEN
 npm run dev            # watch mode
 ```
 
@@ -90,6 +125,9 @@ Production:
 ```bash
 npm run build && npm start
 ```
+
+At startup the bot checks that `BOT_TOKEN` looks like a token and that Telegram accepts
+it, and stops with a clear message if not.
 
 Tests: `npm test`.
 
@@ -103,5 +141,7 @@ src/
   group.ts    group handlers: /santa, join, member picker, /addsanta, draw, cancel
   targets.ts  works out who /addsanta and /removesanta refer to
   private.ts  private-chat handlers: giftee, wishlist
+  util.ts     HTML escaping, display names, wishlist line parsing
   index.ts    wiring and startup
+test/         node:test unit tests (crypto, draw, storage, targets, wishlist)
 ```
