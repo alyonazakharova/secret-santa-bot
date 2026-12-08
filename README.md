@@ -6,6 +6,7 @@ framework built around modules and DI would only add boilerplate.
 ## How it works
 
 **In the group**
+
 1. Add the bot to a group. It posts a short intro. Then send `/santa`; whoever sends it becomes the organizer.
 2. Add people in any of these ways:
    - they tap **🙋 I'm in** themselves;
@@ -16,6 +17,7 @@ framework built around modules and DI would only add boilerplate.
      `/removesanta` works the same way.
 
    To remove someone, untick them in **Pick members** or use `/removesanta`.
+
 3. The organizer taps **🎲 Draw** (3 people minimum). The group only sees “draw done”
    and a button that opens the bot's private chat. After the draw the participant list
    is locked.
@@ -30,12 +32,13 @@ in one circle, where each person gifts the next. Nobody can draw themselves, and
 ends up paired back with their own Santa (A→B and B→A).
 
 **In a private chat with the bot**
+
 - **🎁 Who am I gifting?** shows your person and their wishlist.
-- **📝 My wishlist / ➕ Add wishes**: after tapping *Add wishes*, every message becomes an
+- **📝 My wishlist / ➕ Add wishes**: after tapping _Add wishes_, every message becomes an
   item until you tap **Done** (or send `/done`). One message can hold several items, one per
   line; list markers such as `-`, `•` and `1.` are removed. Adding mode ends on its own after
-  15 minutes of inactivity. `/add socks, size 42` adds an item straight away. Items are
-  numbered; tap the ❌ button with an item's number to remove it. Up to 30 items, each up to 300 characters.
+  15 minutes of inactivity. `/add socks, size 42` adds an item straight away. Each item is
+  a button; tap it and confirm to delete it. Up to 30 items, each up to 300 characters.
 - If your giftee changes their wishlist after the draw, you get one notification about
   2 minutes after their last change, so 10 new items mean one message, not ten. Pending
   notifications are kept in memory, so a restart within those 2 minutes drops them.
@@ -45,17 +48,18 @@ ends up paired back with their own Santa (A→B and B→A).
 
 **Commands**
 
-| where | command | what it does |
-|---|---|---|
-| group | `/santa` | start a game, or show the current one again |
-| group | `/addsanta`, `/removesanta` | add or remove people (reply to them, or tag them) |
-| group | `/cancelsanta` | cancel the game and delete all its data |
-| private | `/menu` | your games and the menu for each |
-| private | `/add [item]` | add an item, or turn on adding mode |
-| private | `/done` | turn off adding mode |
-| both | `/help` | how it works |
+| where   | command                     | what it does                                      |
+| ------- | --------------------------- | ------------------------------------------------- |
+| group   | `/santa`                    | start a game, or show the current one again       |
+| group   | `/addsanta`, `/removesanta` | add or remove people (reply to them, or tag them) |
+| group   | `/cancelsanta`              | cancel the game and delete all its data           |
+| private | `/menu`                     | your games and the menu for each                  |
+| private | `/add [item]`               | add an item, or turn on adding mode               |
+| private | `/done`                     | turn off adding mode                              |
+| both    | `/help`                     | how it works                                      |
 
 **Privacy rules**
+
 - You see only your own giftee, never anyone else's assignment.
 - Your wishlist is visible to you and your Secret Santa, and nobody else. You never learn who your Santa is.
 - `/cancelsanta` deletes the game, its assignments and all its wishlists.
@@ -64,10 +68,10 @@ ends up paired back with their own Santa (A→B and B→A).
 
 All data lives in one SQLite table `kv(k, v)`:
 
-| column | content |
-|---|---|
-| `k` | `HMAC-SHA256(namespace + ids)`: Telegram IDs can't be recovered from it |
-| `v` | `AES-256-GCM(JSON)` with a random IV, authenticated with `k` as AAD (rows can't be swapped) |
+| column | content                                                                                     |
+| ------ | ------------------------------------------------------------------------------------------- |
+| `k`    | `HMAC-SHA256(namespace + ids)`: Telegram IDs can't be recovered from it                     |
+| `v`    | `AES-256-GCM(JSON)` with a random IV, authenticated with `k` as AAD (rows can't be swapped) |
 
 Two subkeys (encryption and HMAC) are derived with HKDF from `SECRET_KEY`. The DB file
 holds no readable names, usernames, IDs, group titles, wishlists or assignments
@@ -87,11 +91,13 @@ the messages, as they do for every bot; nothing can stop that.
 
 The Bot API **has no way to list a group's members**, so the bot builds the list
 itself from:
+
 - people who send messages in the group,
 - people who join or leave,
 - group admins (loaded when `/santa` runs).
 
 The picker can only show those people. To add someone who's missing:
+
 - reply to any message of theirs with `/addsanta` (always works), or
 - mention them by picking them from Telegram's @ suggestion list. For people without a
   username this always works. A typed `@username` only works if the bot has already seen
@@ -99,10 +105,11 @@ The picker can only show those people. To add someone who's missing:
 - or they tap **I'm in** themselves.
 
 To let the bot see all messages and joins, do **one** of these:
+
 - make the bot a **group admin** (recommended; it also gets `chat_member` updates). It needs
   no special rights. To add it as an admin in one step, open
   `https://t.me/<bot_username>?startgroup=santa&admin=post_messages` and pick the group;
-- or in @BotFather: `/setprivacy` → *Disable*. Then remove the bot and add it to the group again.
+- or in @BotFather: `/setprivacy` → _Disable_. Then remove the bot and add it to the group again.
 
 Even as an admin, the bot only sees people from the moment it joins. Members who were
 already there and stay silent remain unknown until they write, tap **I'm in**, or get tagged

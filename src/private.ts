@@ -1,13 +1,17 @@
 import { Composer, InlineKeyboard, type Api, type Context } from "grammy";
-import { MAX_ITEM_LEN, MAX_ITEMS, type Game, type Repo, type WishItem } from "./repo.js";
+import {
+  MAX_ITEM_LEN,
+  MAX_ITEMS,
+  type Game,
+  type Repo,
+  type WishItem,
+} from "./repo.js";
 import { esc, label, parseItems, short } from "./util.js";
 
 /** Adding mode ends by itself after this much inactivity. */
 const ADDING_TIMEOUT_MS = 15 * 60_000;
 /** Wait this long after the last wishlist change before pinging the Santa. */
 const NOTIFY_DELAY_MS = 2 * 60_000;
-/** Remove buttons per keyboard row. */
-const REMOVE_PER_ROW = 5;
 
 /**
  * Handlers for private chats. Every handler re-checks that the user is a
@@ -30,7 +34,13 @@ export function privateHandlers(repo: Repo): Composer<Context> {
   });
 
   p.command(["menu", "groups"], async (ctx) => {
-    await showHome(ctx.api, repo, ctx.from.id, repo.userGames(ctx.from.id), true);
+    await showHome(
+      ctx.api,
+      repo,
+      ctx.from.id,
+      repo.userGames(ctx.from.id),
+      true,
+    );
   });
 
   p.command("help", (ctx) => ctx.reply(PRIVATE_HELP, { parse_mode: "HTML" }));
@@ -45,7 +55,14 @@ export function privateHandlers(repo: Repo): Composer<Context> {
   // /add <text>  — add to the currently selected game's wishlist
   p.command("add", async (ctx) => {
     const game = currentGame(repo, ctx.from.id);
-    if (!game) return showHome(ctx.api, repo, ctx.from.id, repo.userGames(ctx.from.id), true);
+    if (!game)
+      return showHome(
+        ctx.api,
+        repo,
+        ctx.from.id,
+        repo.userGames(ctx.from.id),
+        true,
+      );
     const items = parseItems(ctx.match);
     if (!items.length) return startAdding(ctx, repo, game);
     await addItems(ctx, repo, game, items, false);
@@ -55,14 +72,27 @@ export function privateHandlers(repo: Repo): Composer<Context> {
   p.callbackQuery(/^sg:(.+)$/, async (ctx) => {
     const game = participantGame(repo, ctx.from.id, ctx.match[1]!);
     await ctx.answerCallbackQuery();
-    if (!game) return showHome(ctx.api, repo, ctx.from.id, repo.userGames(ctx.from.id), true);
+    if (!game)
+      return showHome(
+        ctx.api,
+        repo,
+        ctx.from.id,
+        repo.userGames(ctx.from.id),
+        true,
+      );
     await selectAndShow(ctx.api, repo, ctx.from.id, game);
   });
 
   // sw  switch game
   p.callbackQuery("sw", async (ctx) => {
     await ctx.answerCallbackQuery();
-    await showHome(ctx.api, repo, ctx.from.id, repo.userGames(ctx.from.id), true);
+    await showHome(
+      ctx.api,
+      repo,
+      ctx.from.id,
+      repo.userGames(ctx.from.id),
+      true,
+    );
   });
 
   // mn:<gid>  game menu
@@ -77,7 +107,11 @@ export function privateHandlers(repo: Repo): Composer<Context> {
     const game = participantGame(repo, ctx.from.id, ctx.match[1]!);
     if (!game) return ctx.answerCallbackQuery({ text: "Game not found." });
     const receiver = repo.receiverOf(game, ctx.from.id);
-    if (!receiver) return ctx.answerCallbackQuery({ text: "The draw hasn't happened yet.", show_alert: true });
+    if (!receiver)
+      return ctx.answerCallbackQuery({
+        text: "The draw hasn't happened yet.",
+        show_alert: true,
+      });
     await ctx.answerCallbackQuery();
     const items = repo.getWishlist(game.id, receiver.id);
     const text = [
@@ -86,7 +120,10 @@ export function privateHandlers(repo: Repo): Composer<Context> {
       `<b>${label(receiver)}</b>`,
       "",
       `<b>Their wishlist:</b>`,
-      formatList(items, "<i>empty for now — I'll let you know when they add something</i>"),
+      formatList(
+        items,
+        "<i>empty for now — I'll let you know when they add something</i>",
+      ),
     ].join("\n");
     await ctx.reply(text, {
       parse_mode: "HTML",
@@ -116,7 +153,39 @@ export function privateHandlers(repo: Repo): Composer<Context> {
     if (game) await showMyList(ctx, repo, game, false);
   });
 
-  // wr:<gid>:<itemId>  remove item
+  // wq:<gid>:<itemId>  tapped an item: ask before deleting
+  p.callbackQuery(/^wq:([^:]+):(.+)$/, async (ctx) => {
+    const game = participantGame(repo, ctx.from.id, ctx.match[1]!);
+    if (!game) return ctx.answerCallbackQuery({ text: "Game not found." });
+    const item = repo
+      .getWishlist(game.id, ctx.from.id)
+      .find((i) => i.id === ctx.match[2]);
+    await ctx.answerCallbackQuery();
+    if (!item) return showMyList(ctx, repo, game, true);
+    const kb = new InlineKeyboard()
+      .text("🗑 Delete", `wr:${game.id}:${item.id}`)
+      .text("« Keep it", `wk:${game.id}`);
+    try {
+      await ctx.editMessageText(
+        `Delete this item from your wishlist?\n\n<b>${esc(item.text)}</b>`,
+        {
+          parse_mode: "HTML",
+          reply_markup: kb,
+        },
+      );
+    } catch {
+      /* not modified */
+    }
+  });
+
+  // wk:<gid>  "Keep it": back to the list
+  p.callbackQuery(/^wk:(.+)$/, async (ctx) => {
+    const game = participantGame(repo, ctx.from.id, ctx.match[1]!);
+    await ctx.answerCallbackQuery();
+    if (game) await showMyList(ctx, repo, game, true);
+  });
+
+  // wr:<gid>:<itemId>  confirmed: remove item
   p.callbackQuery(/^wr:([^:]+):(.+)$/, async (ctx) => {
     const game = participantGame(repo, ctx.from.id, ctx.match[1]!);
     if (!game) return ctx.answerCallbackQuery({ text: "Game not found." });
@@ -129,11 +198,21 @@ export function privateHandlers(repo: Repo): Composer<Context> {
   // Free text while in adding mode: each line becomes an item.
   p.on("message:text", async (ctx) => {
     const u = repo.getUser(ctx.from.id);
-    const fresh = u.awaitingItemFor && Date.now() - (u.awaitingSince ?? 0) < ADDING_TIMEOUT_MS;
-    const game = fresh ? participantGame(repo, ctx.from.id, u.awaitingItemFor!) : undefined;
+    const fresh =
+      u.awaitingItemFor &&
+      Date.now() - (u.awaitingSince ?? 0) < ADDING_TIMEOUT_MS;
+    const game = fresh
+      ? participantGame(repo, ctx.from.id, u.awaitingItemFor!)
+      : undefined;
     if (!game) {
       if (u.awaitingItemFor) stopAdding(repo, ctx.from.id);
-      return showHome(ctx.api, repo, ctx.from.id, repo.userGames(ctx.from.id), true);
+      return showHome(
+        ctx.api,
+        repo,
+        ctx.from.id,
+        repo.userGames(ctx.from.id),
+        true,
+      );
     }
     u.awaitingSince = Date.now();
     repo.saveUser(ctx.from.id, u);
@@ -156,7 +235,11 @@ const PRIVATE_HELP = [
   "Only you can see who you're gifting. Your wishlist is visible only to you and your Secret Santa.",
 ].join("\n");
 
-function participantGame(repo: Repo, userId: number, gid: string): Game | undefined {
+function participantGame(
+  repo: Repo,
+  userId: number,
+  gid: string,
+): Game | undefined {
   const g = repo.getGame(gid);
   return g && g.participants.some((p) => p.id === userId) ? g : undefined;
 }
@@ -164,10 +247,17 @@ function participantGame(repo: Repo, userId: number, gid: string): Game | undefi
 function currentGame(repo: Repo, userId: number): Game | undefined {
   const games = repo.userGames(userId);
   const u = repo.getUser(userId);
-  return games.find((g) => g.id === u.currentGameId) ?? (games.length === 1 ? games[0] : undefined);
+  return (
+    games.find((g) => g.id === u.currentGameId) ??
+    (games.length === 1 ? games[0] : undefined)
+  );
 }
 
-async function startAdding(ctx: Context, repo: Repo, game: Game): Promise<void> {
+async function startAdding(
+  ctx: Context,
+  repo: Repo,
+  game: Game,
+): Promise<void> {
   const userId = ctx.from!.id;
   const u = repo.getUser(userId);
   u.awaitingItemFor = game.id;
@@ -196,17 +286,30 @@ function doneKeyboard(gid: string): InlineKeyboard {
 }
 
 function formatList(items: WishItem[], empty: string): string {
-  return items.length ? items.map((i, n) => `${n + 1}. ${esc(i.text)}`).join("\n") : empty;
+  return items.length
+    ? items.map((i, n) => `${n + 1}. ${esc(i.text)}`).join("\n")
+    : empty;
 }
 
-async function selectAndShow(api: Api, repo: Repo, userId: number, game: Game): Promise<void> {
+async function selectAndShow(
+  api: Api,
+  repo: Repo,
+  userId: number,
+  game: Game,
+): Promise<void> {
   const u = repo.getUser(userId);
   u.currentGameId = game.id;
   repo.saveUser(userId, u);
   await sendMenu(api, repo, userId, game);
 }
 
-async function showHome(api: Api, repo: Repo, userId: number, games: Game[], forceList = false) {
+async function showHome(
+  api: Api,
+  repo: Repo,
+  userId: number,
+  games: Game[],
+  forceList = false,
+) {
   if (games.length === 0) {
     await api.sendMessage(
       userId,
@@ -215,19 +318,31 @@ async function showHome(api: Api, repo: Repo, userId: number, games: Game[], for
     );
     return;
   }
-  if (games.length === 1 && !forceList) return selectAndShow(api, repo, userId, games[0]!);
+  if (games.length === 1 && !forceList)
+    return selectAndShow(api, repo, userId, games[0]!);
   if (games.length === 1) return sendMenu(api, repo, userId, games[0]!);
   const kb = new InlineKeyboard();
-  for (const g of games) kb.text(`🎄 ${short(g.chatTitle, 40)}`, `sg:${g.id}`).row();
-  await api.sendMessage(userId, "You're in several Secret Santas. Pick one:", { reply_markup: kb });
+  for (const g of games)
+    kb.text(`🎄 ${short(g.chatTitle, 40)}`, `sg:${g.id}`).row();
+  await api.sendMessage(userId, "You're in several Secret Santas. Pick one:", {
+    reply_markup: kb,
+  });
 }
 
 /** Sends the per-game menu to a user's private chat. */
-export async function sendMenu(api: Api, repo: Repo, userId: number, game: Game, header?: string) {
+export async function sendMenu(
+  api: Api,
+  repo: Repo,
+  userId: number,
+  game: Game,
+  header?: string,
+) {
   const drawn = game.status === "drawn";
   const kb = new InlineKeyboard();
   if (drawn) kb.text("🎁 Who am I gifting?", `gf:${game.id}`).row();
-  kb.text("📝 My wishlist", `wl:${game.id}`).text("➕ Add wishes", `wa:${game.id}`).row();
+  kb.text("📝 My wishlist", `wl:${game.id}`)
+    .text("➕ Add wishes", `wa:${game.id}`)
+    .row();
   if (repo.getUser(userId).gameIds.length > 1) kb.text("🔁 Switch group", "sw");
 
   const lines = [];
@@ -239,31 +354,32 @@ export async function sendMenu(api: Api, repo: Repo, userId: number, game: Game,
       : `Waiting for the draw (${game.participants.length} participants so far). ` +
           "Meanwhile, fill in your wishlist!",
   );
-  await api.sendMessage(userId, lines.join("\n"), { parse_mode: "HTML", reply_markup: kb });
+  await api.sendMessage(userId, lines.join("\n"), {
+    parse_mode: "HTML",
+    reply_markup: kb,
+  });
 }
 
 async function showMyList(ctx: Context, repo: Repo, game: Game, edit: boolean) {
   const userId = ctx.from!.id;
   const items = repo.getWishlist(game.id, userId);
   const kb = new InlineKeyboard();
-  // Telegram centers button text, so "❌ <item text>" buttons put the ❌ at a
-  // different spot each time. Numbered buttons in a grid line up neatly; the
-  // numbers match the list in the message.
-  items.forEach((i, n) => {
-    kb.text(`❌ ${n + 1}`, `wr:${game.id}:${i.id}`);
-    if (n % REMOVE_PER_ROW === REMOVE_PER_ROW - 1) kb.row();
-  });
-  if (items.length) kb.row();
+  // One button per item; tapping it asks before deleting.
+  for (const i of items)
+    kb.text(short(i.text, 40), `wq:${game.id}:${i.id}`).row();
   kb.text("➕ Add wishes", `wa:${game.id}`).text("« Menu", `mn:${game.id}`);
   const text = [
     `📝 <b>Your wishlist</b> — ${esc(game.chatTitle)}`,
-    "<i>Only your Secret Santa can see it. Tap ❌ with an item's number to remove it.</i>",
+    "<i>Only your Secret Santa can see it.\n\nTap an item to delete it.</i>",
     "",
     formatList(items, "<i>empty</i>"),
   ].join("\n");
   if (edit) {
     try {
-      return void (await ctx.editMessageText(text, { parse_mode: "HTML", reply_markup: kb }));
+      return void (await ctx.editMessageText(text, {
+        parse_mode: "HTML",
+        reply_markup: kb,
+      }));
     } catch {
       /* fall through to a new message */
     }
@@ -275,8 +391,15 @@ async function showMyList(ctx: Context, repo: Repo, game: Game, edit: boolean) {
  * Adds items and confirms. In adding mode (`adding`), the reply is short and
  * offers Done; otherwise it shows the full list.
  */
-async function addItems(ctx: Context, repo: Repo, game: Game, items: string[], adding: boolean) {
-  if (!items.length) return void (await ctx.reply("That message has no items in it."));
+async function addItems(
+  ctx: Context,
+  repo: Repo,
+  game: Game,
+  items: string[],
+  adding: boolean,
+) {
+  if (!items.length)
+    return void (await ctx.reply("That message has no items in it."));
   const userId = ctx.from!.id;
   const { added, skipped, total } = repo.addWishes(game.id, userId, items);
   const trimmed = items.some((t) => t.length > MAX_ITEM_LEN);
@@ -286,15 +409,32 @@ async function addItems(ctx: Context, repo: Repo, game: Game, items: string[], a
 
   const lines: string[] = [];
   if (added.length === 1) lines.push(`✅ Added: ${esc(added[0]!.text)}`);
-  else if (added.length > 1) lines.push(`✅ Added ${added.length}:`, ...added.map((i) => `• ${esc(i.text)}`));
-  if (trimmed) lines.push(`<i>Items are limited to ${MAX_ITEM_LEN} characters, so I shortened the long ones.</i>`);
+  else if (added.length > 1)
+    lines.push(
+      `✅ Added ${added.length}:`,
+      ...added.map((i) => `• ${esc(i.text)}`),
+    );
+  if (trimmed)
+    lines.push(
+      `<i>Items are limited to ${MAX_ITEM_LEN} characters, so I shortened the long ones.</i>`,
+    );
   if (skipped) {
-    lines.push(`⚠️ Your wishlist is full (${MAX_ITEMS} items), so ${skipped} item(s) weren't added.`);
+    lines.push(
+      `⚠️ Your wishlist is full (${MAX_ITEMS} items), so ${skipped} item(s) weren't added.`,
+    );
     stopAdding(repo, userId);
-    return void (await ctx.reply(lines.join("\n"), { parse_mode: "HTML" }).then(() => showMyList(ctx, repo, game, false)));
+    return void (await ctx
+      .reply(lines.join("\n"), { parse_mode: "HTML" })
+      .then(() => showMyList(ctx, repo, game, false)));
   }
-  lines.push("", `<i>${total} item(s) in your wishlist. Send more, or tap Done.</i>`);
-  await ctx.reply(lines.join("\n"), { parse_mode: "HTML", reply_markup: doneKeyboard(game.id) });
+  lines.push(
+    "",
+    `<i>${total} item(s) in your wishlist. Send more, or tap Done.</i>`,
+  );
+  await ctx.reply(lines.join("\n"), {
+    parse_mode: "HTML",
+    reply_markup: doneKeyboard(game.id),
+  });
 }
 
 /**
@@ -305,7 +445,12 @@ async function addItems(ctx: Context, repo: Repo, game: Game, items: string[], a
  */
 const pendingNotify = new Map<string, NodeJS.Timeout>();
 
-function notifyGiver(api: Api, repo: Repo, gameId: string, receiverId: number): void {
+function notifyGiver(
+  api: Api,
+  repo: Repo,
+  gameId: string,
+  receiverId: number,
+): void {
   const key = `${gameId}:${receiverId}`;
   clearTimeout(pendingNotify.get(key));
   pendingNotify.set(
@@ -320,7 +465,13 @@ function notifyGiver(api: Api, repo: Repo, gameId: string, receiverId: number): 
         await api.sendMessage(
           giver,
           `🔔 Your giftee in <b>${esc(game.chatTitle)}</b> updated their wishlist.`,
-          { parse_mode: "HTML", reply_markup: new InlineKeyboard().text("🎁 Show it", `gf:${game.id}`) },
+          {
+            parse_mode: "HTML",
+            reply_markup: new InlineKeyboard().text(
+              "🎁 Show it",
+              `gf:${game.id}`,
+            ),
+          },
         );
       } catch {
         /* giver hasn't started the bot */
