@@ -1,0 +1,300 @@
+import { Composer, InlineKeyboard, type Context } from "grammy";
+import { MIN_PARTICIPANTS, type Game, type Member, type Repo } from "./repo.js";
+import { esc, label, short, toMember } from "./util.js";
+import { sendMenu } from "./private.js";
+
+const PAGE_SIZE = 12;
+
+/** Handlers for group / supergroup chats. */
+export function groupHandlers(repo: Repo): Composer<Context> {
+  const c = new Composer<Context>();
+  const g = c.chatType(["group", "supergroup"]);
+
+  // ---- Learn who is in the group -------------------------------------
+  // Telegram bots cannot list group members, so we remember everyone we see:
+  // message authors, people joining, chat_member updates (bot must be admin),
+  // and admins (fetched when a game is created).
+  g.use(async (ctx, next) => {
+    const from = ctx.from;
+    if (from && !from.is_bot && from.id !== 777000 /* Telegram service */) {
+      repo.rememberMember(ctx.chat.id, ctx.chat.title, toMember(from));
+    }
+    await next();
+  });
+
+  g.on("message:new_chat_members", (ctx) => {
+    for (const u of ctx.message.new_chat_members) {
+      if (!u.is_bot) repo.rememberMember(ctx.chat.id, ctx.chat.title, toMember(u));
+    }
+  });
+
+  g.on("message:left_chat_member", (ctx) => {
+    repo.forgetMember(ctx.chat.id, ctx.message.left_chat_member.id);
+  });
+
+  g.on("chat_member", (ctx) => {
+    const m = ctx.chatMember.new_chat_member;
+    if (m.user.is_bot) return;
+    if (m.status === "left" || m.status === "kicked") repo.forgetMember(ctx.chat.id, m.user.id);
+    else repo.rememberMember(ctx.chat.id, ctx.chat.title, toMember(m.user));
+  });
+
+  // Group -> supergroup upgrade changes the chat id; move our data along.
+  g.on("message:migrate_to_chat_id", (ctx) => {
+    repo.migrateChat(ctx.chat.id, ctx.message.migrate_to_chat_id);
+  });
+
+  // ---- Commands --------------------------------------------------------
+  g.command(["santa", "newsanta", "start"], async (ctx) => {
+    if (!ctx.from) return;
+    let game = repo.getActiveGame(ctx.chat.id);
+    if (!game) {
+      game = repo.createGame(ctx.chat.id, ctx.chat.title, toMember(ctx.from));
+      await seedAdmins(ctx, repo);
+    }
+    const msg = await ctx.reply(panelText(game), {
+      parse_mode: "HTML",
+      reply_markup: panelKeyboard(game, ctx.me.username ?? ""),
+    });
+    game.panelMessageId = msg.message_id;
+    repo.saveGame(game);
+  });
+
+  g.command("cancelsanta", async (ctx) => {
+    const game = repo.getActiveGame(ctx.chat.id);
+    if (!game) return void (await ctx.reply("There is no active Secret Santa here."));
+    if (!(await isManager(ctx, game))) {
+      return void (await ctx.reply("Only the organizer or a group admin can cancel."));
+    }
+    repo.deleteGame(game.id);
+    await ctx.reply("🗑 Secret Santa cancelled. All its data (including wishlists) was deleted.");
+  });
+
+  g.command("help", (ctx) => ctx.reply(GROUP_HELP, { parse_mode: "HTML" }));
+
+  // ---- Panel buttons ---------------------------------------------------
+  // j:<gid>  join / leave
+  g.callbackQuery(/^j:(.+)$/, async (ctx) => {
+    const game = activeFromCb(repo, ctx, ctx.match[1]!);
+    if (!game) return ctx.answerCallbackQuery({ text: "This game is no longer active." });
+    if (game.status !== "open") return ctx.answerCallbackQuery({ text: "The draw already happened." });
+    const joined = repo.toggleParticipant(game.id, toMember(ctx.from));
+    await ctx.answerCallbackQuery({ text: joined ? "You're in! 🎁" : "You left the game." });
+    await refreshPanel(ctx, repo, game.id);
+  });
+
+  // pk:<gid>:<page>  open member picker
+  g.callbackQuery(/^pk:([^:]+):(\d+)$/, async (ctx) => {
+    const game = activeFromCb(repo, ctx, ctx.match[1]!);
+    if (!game || game.status !== "open") return ctx.answerCallbackQuery({ text: "Not available." });
+    if (!(await isManager(ctx, game))) {
+      return ctx.answerCallbackQuery({ text: "Only the organizer or an admin can pick members.", show_alert: true });
+    }
+    await ctx.answerCallbackQuery();
+    await showPicker(ctx, repo, game, Number(ctx.match[2]));
+  });
+
+  // t:<gid>:<uid>:<page>  toggle a member in the picker
+  g.callbackQuery(/^t:([^:]+):(\d+):(\d+)$/, async (ctx) => {
+    const game = activeFromCb(repo, ctx, ctx.match[1]!);
+    if (!game || game.status !== "open") return ctx.answerCallbackQuery({ text: "Not available." });
+    if (!(await isManager(ctx, game))) {
+      return ctx.answerCallbackQuery({ text: "Only the organizer or an admin can pick members.", show_alert: true });
+    }
+    const uid = Number(ctx.match[2]);
+    const member = knownMembers(repo, game).find((m) => m.id === uid);
+    if (!member) return ctx.answerCallbackQuery({ text: "Unknown member." });
+    const joined = repo.toggleParticipant(game.id, member);
+    await ctx.answerCallbackQuery({ text: `${member.name}: ${joined ? "added" : "removed"}` });
+    await showPicker(ctx, repo, repo.getGame(game.id)!, Number(ctx.match[3]));
+  });
+
+  // pv:<gid>  back to the panel
+  g.callbackQuery(/^pv:(.+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    await refreshPanel(ctx, repo, ctx.match[1]!);
+  });
+
+  // dr:<gid>  draw
+  g.callbackQuery(/^dr:(.+)$/, async (ctx) => {
+    const game = activeFromCb(repo, ctx, ctx.match[1]!);
+    if (!game || game.status !== "open") return ctx.answerCallbackQuery({ text: "Not available." });
+    if (!(await isManager(ctx, game))) {
+      return ctx.answerCallbackQuery({ text: "Only the organizer or an admin can run the draw.", show_alert: true });
+    }
+    if (game.participants.length < MIN_PARTICIPANTS) {
+      return ctx.answerCallbackQuery({
+        text: `Need at least ${MIN_PARTICIPANTS} participants.`,
+        show_alert: true,
+      });
+    }
+    const drawn = repo.draw(game.id);
+    await ctx.answerCallbackQuery({ text: "🎲 Done!" });
+    await refreshPanel(ctx, repo, drawn.id);
+
+    // Tell everyone privately. Fails (403) for people who never opened the
+    // bot — they will get it via the "Open bot" button instead.
+    let notified = 0;
+    for (const p of drawn.participants) {
+      try {
+        await sendMenu(ctx.api, repo, p.id, drawn, "🎄 The draw is done!");
+        notified++;
+      } catch {
+        /* user hasn't started the bot yet */
+      }
+    }
+    const missing = drawn.participants.length - notified;
+    if (missing > 0) {
+      await ctx.reply(
+        `${missing} participant(s) haven't opened a chat with me yet — ` +
+          `tap “Open my Secret Santa” above to see who you're gifting.`,
+      );
+    }
+  });
+
+  // cx:<gid>  cancel from the panel
+  g.callbackQuery(/^cx:(.+)$/, async (ctx) => {
+    const game = activeFromCb(repo, ctx, ctx.match[1]!);
+    if (!game) return ctx.answerCallbackQuery({ text: "Not available." });
+    if (!(await isManager(ctx, game))) {
+      return ctx.answerCallbackQuery({ text: "Only the organizer or an admin can cancel.", show_alert: true });
+    }
+    repo.deleteGame(game.id);
+    await ctx.answerCallbackQuery({ text: "Cancelled." });
+    await ctx.editMessageText("🗑 Secret Santa cancelled. All its data was deleted.");
+  });
+
+  return c;
+}
+
+// ---------------------------------------------------------------------------
+
+const GROUP_HELP = [
+  "<b>🎅 Secret Santa</b>",
+  "",
+  "/santa — start a Secret Santa here (or show the current one)",
+  "/cancelsanta — cancel it and delete all its data",
+  "",
+  "Members join with <b>I'm in</b>, or the organizer picks them with <b>Pick members</b>.",
+  "After the draw, everyone opens a private chat with me to see who they gift and fill in a wishlist.",
+  "Nobody in the group can see assignments or wishlists.",
+].join("\n");
+
+function activeFromCb(repo: Repo, ctx: Context, gid: string): Game | undefined {
+  const game = repo.getGame(gid);
+  // The callback must come from the same chat the game belongs to.
+  return game && game.chatId === ctx.chat?.id ? game : undefined;
+}
+
+async function isManager(ctx: Context, game: Game): Promise<boolean> {
+  if (!ctx.from) return false;
+  if (ctx.from.id === game.organizerId) return true;
+  try {
+    const m = await ctx.api.getChatMember(game.chatId, ctx.from.id);
+    return m.status === "creator" || m.status === "administrator";
+  } catch {
+    return false;
+  }
+}
+
+async function seedAdmins(ctx: Context, repo: Repo): Promise<void> {
+  const chat = ctx.chat;
+  if (!chat || chat.type === "private" || chat.type === "channel") return;
+  try {
+    for (const a of await ctx.api.getChatAdministrators(chat.id)) {
+      if (!a.user.is_bot) repo.rememberMember(chat.id, chat.title, toMember(a.user));
+    }
+  } catch {
+    /* not critical */
+  }
+}
+
+/** Members the bot knows about in this chat, plus current participants. */
+function knownMembers(repo: Repo, game: Game): Member[] {
+  const byId = new Map<number, Member>();
+  for (const m of repo.getChat(game.chatId)?.members ?? []) byId.set(m.id, m);
+  for (const p of game.participants) if (!byId.has(p.id)) byId.set(p.id, p);
+  return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function panelText(game: Game): string {
+  const organizer = game.participants.find((p) => p.id === game.organizerId);
+  const lines = [`<b>🎅 Secret Santa — ${esc(game.chatTitle)}</b>`];
+  if (organizer) lines.push(`Organizer: ${label(organizer)}`);
+  lines.push("", `<b>Participants (${game.participants.length}):</b>`);
+  for (const p of game.participants) lines.push(`• ${label(p)}`);
+  lines.push("");
+  if (game.status === "open") {
+    lines.push(
+      `Tap <b>I'm in</b> to join, or the organizer can <b>pick members</b>. ` +
+        `Then the organizer runs the draw (min ${MIN_PARTICIPANTS} people).`,
+    );
+  } else {
+    lines.push(
+      "✅ <b>The draw is done!</b>",
+      "Open a private chat with me to see who you are Secret Santa for and to fill in your wishlist. " +
+        "Nobody else can see it. 🤫",
+    );
+  }
+  return lines.join("\n");
+}
+
+function panelKeyboard(game: Game, botUsername: string): InlineKeyboard {
+  const kb = new InlineKeyboard();
+  if (game.status === "open") {
+    kb.text("🙋 I'm in / leave", `j:${game.id}`).row();
+    kb.text("👥 Pick members", `pk:${game.id}:0`).text("🎲 Draw", `dr:${game.id}`).row();
+    kb.text("✖ Cancel", `cx:${game.id}`);
+  } else {
+    kb.url("🎁 Open my Secret Santa", `https://t.me/${botUsername}?start=${game.id}`);
+  }
+  return kb;
+}
+
+async function refreshPanel(ctx: Context, repo: Repo, gid: string): Promise<void> {
+  const game = repo.getGame(gid);
+  if (!game) return;
+  try {
+    await ctx.editMessageText(panelText(game), {
+      parse_mode: "HTML",
+      reply_markup: panelKeyboard(game, ctx.me.username ?? ""),
+    });
+  } catch {
+    /* "message is not modified" etc. */
+  }
+}
+
+async function showPicker(ctx: Context, repo: Repo, game: Game, page: number): Promise<void> {
+  const all = knownMembers(repo, game);
+  const pages = Math.max(1, Math.ceil(all.length / PAGE_SIZE));
+  const p = Math.min(Math.max(0, page), pages - 1);
+  const selected = new Set(game.participants.map((x) => x.id));
+
+  const kb = new InlineKeyboard();
+  all.slice(p * PAGE_SIZE, (p + 1) * PAGE_SIZE).forEach((m, i) => {
+    kb.text(`${selected.has(m.id) ? "✅" : "⬜"} ${short(m.name)}`, `t:${game.id}:${m.id}:${p}`);
+    if (i % 2 === 1) kb.row();
+  });
+  kb.row();
+  if (pages > 1) {
+    if (p > 0) kb.text("« Prev", `pk:${game.id}:${p - 1}`);
+    kb.text(`${p + 1}/${pages}`, `pk:${game.id}:${p}`);
+    if (p < pages - 1) kb.text("Next »", `pk:${game.id}:${p + 1}`);
+    kb.row();
+  }
+  kb.text("✔ Done", `pv:${game.id}`);
+
+  const text = [
+    `<b>👥 Pick participants</b> (${selected.size} selected)`,
+    "",
+    "Tap a name to add/remove it.",
+    "<i>Only members I've seen are listed (people who wrote in the chat, joined, or are admins). " +
+      "Anyone missing can tap “I'm in” themselves.</i>",
+  ].join("\n");
+
+  try {
+    await ctx.editMessageText(text, { parse_mode: "HTML", reply_markup: kb });
+  } catch {
+    /* not modified */
+  }
+}
